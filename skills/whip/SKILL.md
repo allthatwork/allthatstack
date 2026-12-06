@@ -1,18 +1,20 @@
 ---
 name: whip
-description: Every 15 minutes, finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going. Leaves real decisions alone. Run by a T3 schedule. Use when asked to run the whip.
+description: Finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going, including runs that stopped on a usage limit once it has reset. Leaves real decisions alone. Started by a T3 webhook schedule that a launchd job calls only when something is waiting. Use when asked to run the whip.
 ---
 
 # Whip
 
 Agents often end a turn on a question whose answer is obviously yes, on a question they already answered themselves, or on "I haven't looked into that". The user then has to write "do it", "decide it yourself" or "look into it". This loop writes that message instead.
 
+How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. Only when a thread is waiting (and no whip run is already going) does it call the webhook of a T3 schedule titled "Whip", which starts this skill. Setup is in allthatstack's README, under "The whip".
+
 ## Steps
 
-1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. For each, it shows the last message to the agent and the agent's final message.
+1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent and the agent's final message.
 2. `RESULT: nothing waiting`: settle this thread (`t3_thread_organize`, `action: "settle"`, no `threadId`; never archive, which kills the run) and stop.
 3. For each thread, decide **nudge** or **leave**, reading the final message against the thread's request. When unsure, read more of the thread with `t3_thread_read`. When still unsure, leave.
-4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave --class <class> --why "<one line, quoting the stop>"`. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
+4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave|wait --class <class> --why "<one line, quoting the stop>"`. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, `hit-limit`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
 5. Reply in one line (nudged N, left M), then settle this thread.
 
 ## Nudge when the final message
@@ -24,6 +26,7 @@ Agents often end a turn on a question whose answer is obviously yes, on a questi
 - stops partway through agreed work, or ends on "next I'll…", especially after the user said they're away or asleep, or said "get it all done".
 - waits on something that has already happened or can be checked now ("when that run finishes", and it has).
 - lists open items it could just do: "Still open:", "One open item:", "Left to do".
+- stopped on a usage limit ("You've hit your 5-hour limit · resets 11:30pm") and the reset time has passed: nudge `[whip] The usage limit has reset. Continue where you left off.` (class `hit-limit`). If it hasn't reset yet, record `--verdict wait --class hit-limit --retry-after <the reset time in UTC, ISO>`, and the thread comes back after that.
 
 ## Leave it when
 

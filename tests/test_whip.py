@@ -2,6 +2,7 @@
 Run with: python3 -m unittest discover -s tests"""
 
 import datetime
+import http.server
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,7 +46,7 @@ class WhipTest(unittest.TestCase):
         self.db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?)",
                         (tid, title, None, None, json.dumps(p)))
         self.db.execute("insert into orchestration_v2_projection_runs values (?,?,?,?,?,?)",
-                        (tid + ":run1", tid, 1, status, ago(finished) if status == "completed" else None,
+                        (tid + ":run1", tid, 1, status, ago(finished) if status in ("completed", "failed") else None,
                          json.dumps({"userMessageId": first_msg})))
         for role, text, at in (("user", "Build and deploy it.", finished + 5), ("assistant", final, finished)):
             self.message(tid, role, text, at)
@@ -100,6 +102,93 @@ class WhipTest(unittest.TestCase):
         self.db.commit()
         out = self.run_whip("candidates")
         self.assertIn("whip nudges in the last 24 hours: 1", out)
+
+    def test_usage_limit_stop_is_a_candidate_and_can_wait(self):
+        self.thread("limited", "Limited", status="failed",
+                    final="You've hit your 5-hour limit · resets 11:30pm (America/Los_Angeles)")
+        self.thread("crashed", "Crashed", status="failed", final="Error: something broke")
+        out = self.run_whip("candidates")
+        self.assertIn("## Limited", out)
+        self.assertIn("stopped on a usage limit", out)
+        self.assertNotIn("## Crashed", out)
+        later = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.run_whip("record", "--thread", "limited", "--run", "limited:run1", "--verdict", "wait",
+                      "--class", "hit-limit", "--why", "resets 11:30pm", "--retry-after", later)
+        self.assertNotIn("## Limited", self.run_whip("candidates"))
+        self.run_whip("record", "--thread", "limited", "--run", "limited:run1", "--verdict", "wait",
+                      "--class", "hit-limit", "--why", "reset passed", "--retry-after", ago(1))
+        self.assertIn("## Limited", self.run_whip("candidates"))
+
+    def webhook(self, write_config=True):
+        calls = []
+
+        class Hook(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(body if write_config else dict(body, path=self.path))
+                self.send_response(202)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Hook)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        if not write_config:
+            return calls, server.server_port
+        path = os.path.join(self.home, ".config", "allthatstack", "whip.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"webhook_url": "http://127.0.0.1:%d/hook" % server.server_port}, f)
+        return calls
+
+    def test_gate_calls_the_webhook_only_when_something_waits(self):
+        calls = self.webhook()
+        self.assertIn("nothing waiting", self.run_whip("gate"))
+        self.assertEqual(calls, [])
+        self.thread("waiting", "Waiting")
+        self.assertIn("1 waiting, started a whip run (HTTP 202)", self.run_whip("gate"))
+        self.assertEqual(calls, [{"source": "whip-gate", "waiting": 1}])
+        self.thread("whip-thread", "Whip", status="running")
+        self.assertIn("a whip run is already going", self.run_whip("gate"))
+        self.assertEqual(len(calls), 1)
+
+    def test_gate_without_a_webhook_schedule_says_so(self):
+        self.thread("waiting", "Waiting")
+        with open(os.path.join(self.home, ".t3", "userdata", "server-runtime.json"), "w") as f:
+            json.dump({"origin": "http://127.0.0.1:9"}, f)
+        self.db.execute("create table scheduled_tasks (task_id text, title text, enabled integer, schedule_json text, "
+                        "webhook_token text, updated_at text)")
+        self.db.commit()
+        r = subprocess.run([sys.executable, SCRIPT, "gate"], env=dict(os.environ, HOME=self.home),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no enabled webhook schedule titled 'Whip'", r.stdout)
+
+    def test_gate_finds_the_local_webhook_without_settings(self):
+        calls, port = self.webhook(write_config=False)
+        with open(os.path.join(self.home, ".t3", "userdata", "server-runtime.json"), "w") as f:
+            json.dump({"origin": "http://127.0.0.1:%d" % port}, f)
+        self.db.execute("create table scheduled_tasks (task_id text, title text, enabled integer, schedule_json text, "
+                        "webhook_token text, updated_at text)")
+        self.db.execute("insert into scheduled_tasks values (?,?,?,?,?,?)",
+                        ("scheduled-task:abc", "Whip", 1, json.dumps({"type": "webhook"}), "tok123", ago(5)))
+        self.db.commit()
+        self.thread("waiting", "Waiting")
+        out = self.run_whip("gate")
+        self.assertIn("started a whip run (HTTP 202)", out)
+        self.assertNotIn("tok123", out)
+        self.assertEqual(calls[0]["path"], "/api/hooks/scheduled-task%3Aabc/tok123")
+
+    def test_launchd_job(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import whip
+        text = whip.plist(900)
+        self.assertIn("<string>com.allthatstack.whip-gate</string>", text)
+        self.assertIn("<integer>900</integer>", text)
+        self.assertIn("<string>gate</string>", text)
 
     def test_missing_database_fails_cleanly(self):
         shutil.rmtree(os.path.join(self.home, ".t3"))

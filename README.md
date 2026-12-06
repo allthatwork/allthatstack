@@ -21,7 +21,7 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | Writing the code (on trial) | `ponytail` | ponytail |
 | Writing | `avoid-ai-writing` | avoid-ai-writing |
 | Finding the corrections that still need a check | `correction-sweep` | this repo |
-| Sending agents that stopped for no reason back to work (T3 Code) | `whip` | this repo |
+| Sending agents that stopped for no reason back to work (T3 Code, started by a launchd job) | `whip` | this repo |
 
 The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep` and `whip` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
 
@@ -117,7 +117,16 @@ Each harness gets the send-back in its own form: `{"decision": "block", "reason"
 
 ## The whip (T3 Code)
 
-A send-back catches the replies a pattern can recognize, the moment the turn ends. Some stops need judgment: the agent quit partway through a plan, or is waiting on a job that has already finished, or ended on a question whose answer is in the thread. In [T3 Code](https://github.com/pingdotgg/t3code), the [`whip`](skills/whip/SKILL.md) skill covers those. A T3 schedule runs it every 15 minutes. Its script reads T3's local state database without writing to it, and lists the threads that finished a turn nobody has answered. The agent then judges each one, sends a short `[whip]` nudge where the stop had no good reason, and leaves real decisions alone. Each thread gets at most 3 nudges a day, and every verdict goes to `~/.local/state/allthatstack/whip.log`, where the correction sweep picks up the nudges. Without T3 there is nothing to sweep: the reply check's send-back is the whole loop.
+A send-back catches the replies a pattern can recognize, the moment the turn ends. Some stops need judgment: the agent quit partway through a plan, or is waiting on a job that has already finished, or ended on a question whose answer is in the thread. And a run that died on a usage limit ends without any reply to check. In [T3 Code](https://github.com/pingdotgg/t3code), the [`whip`](skills/whip/SKILL.md) skill covers those. It lists the threads that finished a turn nobody has answered, judges each one, sends a short `[whip]` nudge where the stop had no good reason (or "continue" once a usage limit has reset), and leaves real decisions alone. Each thread gets at most 3 nudges a day, and every verdict goes to `~/.local/state/allthatstack/whip.log`, where the correction sweep picks up the nudges. Without T3 there is nothing to sweep: the reply check's send-back is the whole loop.
+
+T3's scheduled tasks always start an agent, so a plain 15-minute schedule would wake a model 96 times a day, mostly to find nothing. Instead the timer is a launchd job that runs the script, with no model: `whip.py gate` reads T3's local database (read-only) and calls a T3 webhook only when a thread is waiting and no whip run is already going. Quiet hours cost nothing. Set it up on each Mac that runs T3:
+
+1. In T3, create a scheduled task titled `Whip` with the prompt `Run the whip: read ~/.agents/skills/whip/SKILL.md and follow it exactly.`, trigger **webhook**, runs sharing one thread with a fresh session each time. Pick the model and effort you want it on (high is plenty).
+2. `python3 ~/.agents/skills/whip/scripts/whip.py install-gate` installs the launchd job (`com.allthatstack.whip-gate`, every 15 minutes). Its log is `~/.local/state/allthatstack/whip-gate.log`, one line per pass. `uninstall-gate` removes it.
+
+There's nothing to copy: T3 serves every webhook schedule locally at `<its origin>/api/hooks/<task id>/<token>`, and the gate finds the origin in `~/.t3/userdata/server-runtime.json` and the schedule's id and token in T3's database, without printing the token. To use another URL (say, T3 Connect's), put `{"webhook_url": "..."}` in `~/.config/allthatstack/whip.json`.
+
+Each Mac's job sees only that Mac's threads, since each T3 keeps its own database.
 
 ## Corrections become checks: `Enforced by:` and the sweep
 

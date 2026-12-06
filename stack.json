@@ -179,7 +179,7 @@
       "name": "whip",
       "source": "self",
       "folder": "skills/whip",
-      "job": "every 15 minutes: T3 threads that stopped for no good reason get a nudge"
+      "job": "T3 threads that stopped for no good reason get a nudge (launchd gate, no model when idle)"
     }
   ]
 }
