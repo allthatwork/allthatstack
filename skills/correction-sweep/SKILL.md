@@ -19,7 +19,7 @@ Settings: `~/.config/allthatstack/correction-sweep.json` (start from `correction
 ## Steps
 
 1. `python3 ~/.agents/skills/correction-sweep/scripts/correction-sweep.py list`. It prints every note marked `nothing yet` (plus notes of the kinds in `unmarked_kinds` that have no `Enforced by:` line at all) that no earlier sweep card reported, or that changed since, with its id, project and date, and ends with `RESULT: ...`.
-2. `RESULT: nothing to file`: reply in one line with that and the counts the script printed. In T3 Code, then archive this thread as your last step: `t3_thread_organize` with `action: "archive"` and no `threadId` (load it with ToolSearch first). Done.
+2. `RESULT: nothing to file`: reply in one line with that and the counts the script printed. In T3 Code, then settle this thread as your last step: `t3_thread_organize` with `action: "settle"` and no `threadId` (load it with ToolSearch first). Never archive your own thread: that stops the run mid-turn and T3 records the schedule run as failed; settling applies when the turn ends. Done.
 3. Otherwise group the listed notes into classes. A class is one kind of mistake, whatever the project or wording (for example "asks permission for an obvious next step"). Count occurrences as separate dated incidents: each note is one, and a note that quotes the user on two dates counts twice. Keep only classes with two or more occurrences. Notes left in a class of one stay unreported (the next sweep sees them again).
 4. For each class, propose one check at the highest level that works, and say where it lives:
    - something in the agent's final reply: a rule in `~/.config/allthatstack/replycheck.json` (allthatstack's `replycheck.py`, report-only), with the patterns;
