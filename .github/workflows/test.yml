@@ -3,27 +3,24 @@ on:
   push:
   pull_request:
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.9"
-          - os: ubuntu-latest
-            python: "3.13"
-          - os: macos-latest
-            python: system
-    runs-on: ${{ matrix.os }}
+  python-3-9:
+    # The oldest Python the sync supports, from the official image (setup-python has no 3.9 for current Ubuntu).
+    runs-on: ubuntu-latest
+    container: python:3.9
     steps:
-      - uses: actions/checkout@v4
-      - if: matrix.python != 'system'
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - run: python3 --version && python3 -m unittest discover -s tests -v
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python }}
-      - name: Tests (macOS uses /usr/bin/python3, the one macOS ships)
-        run: |
-          py=python3
-          [ "${{ matrix.python }}" = system ] && py=/usr/bin/python3
-          $py --version
-          $py -m unittest discover -s tests -v
+          python-version: "3.x"
+      - run: python3 --version && python3 -m unittest discover -s tests -v
+  macos:
+    # The python3 that ships with macOS.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: /usr/bin/python3 --version && /usr/bin/python3 -m unittest discover -s tests -v
