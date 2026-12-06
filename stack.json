@@ -168,6 +168,12 @@
       "name": "avoid-ai-writing",
       "source": "avoid-ai-writing",
       "job": "writing"
+    },
+    {
+      "name": "correction-sweep",
+      "source": "self",
+      "folder": "skills/correction-sweep",
+      "job": "weekly: corrections in Hindsight with no check, filed as one card"
     }
   ]
 }

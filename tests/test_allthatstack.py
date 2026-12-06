@@ -345,8 +345,27 @@ class SyncTest(unittest.TestCase):
         sources, skills, hermes = allthatstack.load_stack(self.home, os.path.join(here, "stack.json"),
                                                          os.path.join(self.tmp, "none.json"))
         self.assertFalse(hermes)
-        self.assertEqual(len(skills), 17)
+        self.assertEqual(len(skills), 18)
         self.assertEqual(sum(s["mode"] == "name-only" for s in skills), 9)
+        for skill in skills:
+            if skill["source"] == allthatstack.SELF:
+                self.assertTrue(os.path.isfile(os.path.join(skill["src"], "SKILL.md")), skill["name"])
+
+    def test_skill_in_this_repo(self):
+        os.makedirs(os.path.join(self.tmp, "skills", "delta"))
+        with open(os.path.join(self.tmp, "skills", "delta", "SKILL.md"), "w") as f:
+            f.write(SKILL % ("delta", "Delta", "Delta", "delta"))
+        self.write_manifest(skills=[{"name": "delta", "source": "self", "folder": "skills/delta"}])
+        code, out, err = self.sync()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(os.readlink(self.p(".agents/skills/delta")), os.path.join(self.tmp, "skills", "delta"))
+        self.assertEqual(os.readlink(self.p(".claude/skills/delta")), self.p(".agents/skills/delta"))
+        self.assertIn("(this repo)", self.run_cli("list")[1])
+        self.assertEqual(self.sync(), (0, "", ""))
+
+    def test_source_named_self_is_refused(self):
+        self.write_local({"sources": {"self": {"url": "x", "path": "~/x"}}})
+        self.assertEqual(self.sync()[0], 2)
 
 
 if __name__ == "__main__":

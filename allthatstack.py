@@ -12,7 +12,8 @@ pulled, never copied.
 Where things go:
 
     ~/.agents/skills/<name>    a symlink into the clone (mode "link"), or a folder the sync builds
-                               (mode "name-only"). Pi and agy read this folder directly.
+                               (mode "name-only"). Pi and agy read this folder directly. A skill
+                               with source "self" ships in this repo (skills/<name>) and links here.
     ~/.claude/skills/<name>    a symlink to ~/.agents/skills/<name> (Claude Code)
     ~/.codex/skills/<name>     a symlink to ~/.agents/skills/<name> (Codex)
     ~/.agents/hermes-skills    built folders for Hermes, when "hermes": true is in stack.local.json
@@ -46,6 +47,8 @@ FLAG = "disable-model-invocation"
 CODEX_POLICY = "policy:\n  allow_implicit_invocation: false\n"
 HARNESS_DIRS = (("Claude Code", ".claude/skills"), ("Codex", ".codex/skills"))
 HERMES_VIEW = "~/.agents/hermes-skills"
+# The source name for skills that ship in this repo (skills/<name>), beside stack.json.
+SELF = "self"
 
 
 class ManifestError(Exception):
@@ -85,6 +88,8 @@ def load_stack(home, manifest, local):
         for name, src in data.get("sources", {}).items():
             if not isinstance(src, dict) or not isinstance(src.get("url"), str) or not isinstance(src.get("path"), str):
                 raise ManifestError("%s: source %r needs a url and a path" % (path, name))
+            if name == SELF:
+                raise ManifestError('%s: "%s" is reserved for skills in this repo' % (path, SELF))
             sources[name] = dict(src, name=name, path=expand(src["path"], home))
         for skill in data.get("skills", []):
             if not isinstance(skill, dict) or not isinstance(skill.get("name"), str):
@@ -106,6 +111,12 @@ def load_stack(home, manifest, local):
         if source is None:
             # No source: a folder you keep yourself in ~/.agents/skills. Only the harness links.
             src = dest
+        elif source == SELF:
+            # A skill that ships in this repo, beside the public manifest. Not pulled by the sync:
+            # it is the repo you run the sync from.
+            if not isinstance(folder, str) or not folder or os.path.isabs(folder) or ".." in folder.split("/"):
+                raise ManifestError("%s: folder must be a path inside this repo" % where)
+            src = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(manifest)), folder))
         elif source not in sources:
             raise ManifestError("%s: no source named %r" % (where, source))
         elif not isinstance(folder, str) or os.path.isabs(folder) or ".." in folder.split("/"):
@@ -121,7 +132,8 @@ def load_stack(home, manifest, local):
             raise ManifestError("%s: a name-only skill needs a source outside ~/.agents/skills" % where)
         if rewrites and mode != "name-only":
             raise ManifestError("%s: only a name-only skill can have rewrites" % where)
-        skills.append({"name": name, "mode": mode, "source": source, "folder": folder, "src": src,
+        root = os.path.dirname(os.path.abspath(manifest)) if source == SELF else sources.get(source, {}).get("path")
+        skills.append({"name": name, "mode": mode, "source": source, "folder": folder, "src": src, "root": root,
                        "dest": dest, "rewrites": rewrites, "job": skill.get("job", "")})
     return sources, skills, hermes
 
@@ -317,7 +329,7 @@ class Stack:
             if found != want:
                 raise BuildError("a rewrite expects %r %d time(s) in %s and found %d. Did upstream change it?"
                                  % (rw["find"], want, os.path.join(src, "SKILL.md"), found))
-            text = text.replace(rw["find"], rw["replace"].replace("{clone}", self.sources[skill["source"]]["path"]))
+            text = text.replace(rw["find"], rw["replace"].replace("{clone}", skill["root"]))
         note = "Built by allthatstack from %s. Don't edit: the next sync rebuilds it.\n" % src
         tree = {MARKER: ("file", note.encode())}
         if name_only:
@@ -380,7 +392,7 @@ class Stack:
         if not os.path.isfile(os.path.join(src, "SKILL.md")):
             # The clone is missing (a failed clone, or a dry run) or upstream moved the skill:
             # leave whatever is there now alone.
-            if not (self.dry and not os.path.lexists(self.sources[skill["source"]]["path"])):
+            if skill["source"] == SELF or not (self.dry and not os.path.lexists(self.sources[skill["source"]]["path"])):
                 self.fail("no skill at %s, so %s was left as it is" % (src, name))
             return
         if skill["mode"] == "link":
@@ -562,7 +574,7 @@ class Stack:
 
     def list(self):
         rows = [("SKILL", "MODE", "SOURCE", "JOB")]
-        rows += [(s["name"], s["mode"], s["source"] or "(your own folder)", s["job"]) for s in self.skills]
+        rows += [(s["name"], s["mode"], {None: "(your own folder)", SELF: "(this repo)"}.get(s["source"], s["source"]), s["job"]) for s in self.skills]
         widths = [max(len(r[i]) for r in rows) for i in range(3)]
         for row in rows:
             print("  ".join(cell.ljust(w) for cell, w in zip(row, widths)) + ("  " + row[3] if row[3] else ""))

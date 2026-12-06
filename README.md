@@ -20,8 +20,9 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | A one-time audit of a whole repo | `ponytail-audit` | ponytail |
 | Writing the code (on trial) | `ponytail` | ponytail |
 | Writing | `avoid-ai-writing` | avoid-ai-writing |
+| Finding the corrections that still need a check | `correction-sweep` | this repo |
 
-The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills and avoid-ai-writing are linked as their authors ship them. `allthatstack.py list` prints the same list from the manifest.
+The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
 
 ## What is left out, and why
 
@@ -85,7 +86,7 @@ Your personal sources and skills go in `~/.config/allthatstack/stack.local.json`
 Fork this repo and edit `stack.json`:
 
 - `sources`: a name, the git `url`, and the `path` to clone it to (starting with `~/`). `author` and `license` are shown by `list`.
-- `skills`: `name`, `source`, `folder` (the skill's folder inside the clone), `mode` (`link`, the default, or `name-only`), an optional `job`, and for name-only skills optional `rewrites`: `find`, `replace` and `count` (how many times `find` must appear, 1 by default). In `replace`, `{clone}` stands for the clone's full path.
+- `skills`: `name`, `source` (`self` for a skill that ships in this repo under `skills/`), `folder` (the skill's folder inside the clone, or inside this repo), `mode` (`link`, the default, or `name-only`), an optional `job`, and for name-only skills optional `rewrites`: `find`, `replace` and `count` (how many times `find` must appear, 1 by default). In `replace`, `{clone}` stands for the clone's full path.
 
 Then run the tests: `python3 -m unittest discover -s tests`. They run the sync against a throwaway home folder and local fixture repos, with no network.
 
@@ -110,6 +111,19 @@ Wiring it into each harness (the `|| true` keeps a missing clone from ever stopp
 - **Codex**: the same command with `--harness codex`, as a `[[hooks.Stop]]` entry in `~/.codex/config.toml` (or `hooks.json`). Codex skips a hook until it is trusted, so trust it once in Codex.
 - **agy** (Antigravity CLI): a group in `~/.gemini/config/hooks.json`: `{"replycheck": {"Stop": [{"command": "<the same command> --harness agy", "timeout": 10}]}}`. agy passes no reply, so the hook reads the last answer from `transcriptPath` and the prompt from `lastUserInput`.
 - **Pi**: no command hooks, but extensions. Link [`harness/pi-replycheck.ts`](harness/pi-replycheck.ts) into `~/.pi/agent/extensions/`. On `agent_settled` it sends the last reply and prompt to the same hook.
+
+## Corrections become checks: `Enforced by:` and the sweep
+
+When you correct an agent and it saves the correction as a note in [Hindsight](https://github.com/hindsightai/hindsight), the note ends with one line saying what enforces it: `Enforced by: <check, hook or script>`, or `Enforced by: nothing yet`. Put that rule in each harness's global instructions. The reply check above is one such check.
+
+The [`correction-sweep`](skills/correction-sweep/SKILL.md) skill closes the loop. Run on a schedule (we run it weekly), it lists the notes marked `nothing yet` that no earlier sweep reported, groups them into classes of the same mistake, and files one card with every class that happened at least twice and the check proposed for it. It files a card and changes nothing else.
+
+Its settings live in `~/.config/allthatstack/correction-sweep.json`, outside this repo: the Hindsight bank and the credentials file that holds `apiUrl` and `apiToken` (the Hindsight coding-agent plugin's `~/.hindsight/coding-agent.json` works as it is), the GitHub repo the card goes to, an optional project board with the single-select fields to set, and a footer line. `unmarked_kinds` also counts notes of those kinds with no `Enforced by:` line at all, for notes saved before you started the convention. Start from [`correction-sweep.example.json`](skills/correction-sweep/correction-sweep.example.json). Filing needs the GitHub CLI, signed in. What each run reported is kept in `~/.local/state/allthatstack/correction-sweep.json`.
+
+```sh
+cp ~/.agents/skills/correction-sweep/correction-sweep.example.json ~/.config/allthatstack/correction-sweep.json
+python3 ~/.agents/skills/correction-sweep/scripts/correction-sweep.py list
+```
 
 ## Credits
 
