@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""replycheck: a report-only end-of-turn hook that checks an agent's final reply against rules.
+
+Each harness runs it when the agent finishes a turn. It reads the final reply, matches it against
+the rules in your config, and writes one log line per hit. It never blocks, never changes the
+reply and never prints to the agent: a broken config or a missing transcript is written to the
+error log and the hook still exits 0.
+
+    replycheck.py hook [--harness NAME]   read the harness's end-of-turn JSON on stdin, log the hits
+    replycheck.py check [FILE] [--prompt TEXT]
+                                          check a reply in FILE (or stdin) and print the hits;
+                                          exit 1 when there are any, for trying out rules
+    replycheck.py report [--days N]       hits per rule from the log (default: the last 7 days)
+
+Files:
+
+    ~/.config/allthatstack/replycheck.json   your rules (replycheck.example.json shows the shape)
+    ~/.local/state/allthatstack/replycheck.log         one JSON line per hit: time, harness,
+                                                       session, cwd, rule, line
+    ~/.local/state/allthatstack/replycheck-errors.log  what went wrong, when something did
+
+The config holds "rules" (each with a name and either "patterns", regular expressions matched
+line by line outside code blocks and optionally only in the "last_lines", or "max_words" with an
+optional "short_prompt" limit) and optional "skip_prompts": a reply to a prompt that matches one
+of them isn't checked, for prompts that come from another agent rather than a person.
+
+ALLTHATSTACK_STATE_DIR moves the two logs, and --config or ALLTHATSTACK_REPLYCHECK_CONFIG the rules.
+
+What it reads from the hook's JSON: the reply from last_assistant_message (Claude Code, Codex,
+the Pi extension), else the last assistant message in the transcript (transcript_path or
+transcriptPath: Claude Code, Codex and agy transcripts); the user's last prompt from prompt or
+lastUserInput, else the transcript. Needs Python 3.9 or later, nothing else.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+
+TAIL_BYTES = 8 * 1024 * 1024  # a transcript can be large; the last turn is near the end
+MAX_HITS_PER_RULE = 5
+FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def state_dir():
+    return os.environ.get("ALLTHATSTACK_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".local", "state", "allthatstack")
+
+
+def default_config():
+    return os.environ.get("ALLTHATSTACK_REPLYCHECK_CONFIG") or os.path.join(
+        os.path.expanduser("~"), ".config", "allthatstack", "replycheck.json")
+
+
+def now():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def load_config(path):
+    """(rules, skip) from a config file, patterns compiled. skip: prompts whose reply isn't checked
+    at all (a prompt from another agent, say). A missing file means no rules."""
+    if not os.path.exists(path):
+        return [], []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ConfigError("can't read %s: %s" % (path, e))
+    if not isinstance(data, dict):
+        raise ConfigError("%s must hold a JSON object" % path)
+    try:
+        skip = [re.compile(p, re.IGNORECASE) for p in data.get("skip_prompts", [])]
+    except (re.error, TypeError) as e:
+        raise ConfigError("%s: skip_prompts has a bad pattern: %s" % (path, e))
+    rules = []
+    for rule in data.get("rules", []):
+        if not isinstance(rule, dict) or not isinstance(rule.get("name"), str):
+            raise ConfigError("%s: every rule needs a name" % path)
+        name = rule["name"]
+        patterns = rule.get("patterns", [])
+        max_words = rule.get("max_words")
+        short = rule.get("short_prompt")
+        if not patterns and max_words is None:
+            raise ConfigError("%s: rule %r needs patterns or max_words" % (path, name))
+        try:
+            compiled = [re.compile(p, re.IGNORECASE) for p in patterns]
+        except (re.error, TypeError) as e:
+            raise ConfigError("%s: rule %r has a bad pattern: %s" % (path, name, e))
+        last = rule.get("last_lines")
+        if last is not None and (not isinstance(last, int) or last < 1):
+            raise ConfigError("%s: rule %r: last_lines must be a whole number above 0" % (path, name))
+        if short is not None and not (isinstance(short, dict) and isinstance(short.get("words"), int)
+                                      and isinstance(short.get("max_words"), int)):
+            raise ConfigError("%s: rule %r: short_prompt needs words and max_words" % (path, name))
+        rules.append({"name": name, "patterns": compiled, "last_lines": last, "max_words": max_words,
+                      "short_prompt": short})
+    return rules, skip
+
+
+def load_rules(path):
+    return load_config(path)[0]
+
+
+def prose_lines(reply):
+    """The reply's non-empty lines, without fenced code blocks: a command in a code block isn't
+    something the agent said."""
+    out, fenced = [], False
+    for line in reply.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+            continue
+        if not fenced and line.strip():
+            out.append(line.strip())
+    return out
+
+
+def words(text):
+    return len(re.findall(r"\S+", text or ""))
+
+
+def check(reply, rules, prompt=None):
+    """[(rule name, matching line)] for one reply."""
+    hits = []
+    lines = prose_lines(reply)
+    for rule in rules:
+        found = []
+        if rule["patterns"]:
+            scope = lines[-rule["last_lines"]:] if rule["last_lines"] else lines
+            for line in scope:
+                if any(p.search(line) for p in rule["patterns"]):
+                    found.append(line)
+                    if len(found) == MAX_HITS_PER_RULE:
+                        break
+        if rule["max_words"] is not None or rule["short_prompt"]:
+            count = words(reply)
+            short = rule["short_prompt"]
+            if rule["max_words"] is not None and count > rule["max_words"]:
+                found.append("(%d words; the limit is %d)" % (count, rule["max_words"]))
+            elif short and prompt is not None and words(prompt) <= short["words"] and count > short["max_words"]:
+                found.append("(%d words after a %d-word prompt; the limit is %d)"
+                             % (count, words(prompt), short["max_words"]))
+        hits += [(rule["name"], line) for line in found]
+    return hits
+
+
+def text_of(content):
+    """Text from a message's content: a string, or a list of blocks with text in them."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") in ("text", "input_text", "output_text"):
+                parts.append(block.get("text") or "")
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
+def turn(entry):
+    """(role, text) for one transcript line, or None. Knows Claude Code's, Codex's and agy's."""
+    if not isinstance(entry, dict):
+        return None
+    kind = entry.get("type")
+    # Claude Code: {"type": "user" | "assistant", "message": {"content": ...}}
+    if kind in ("user", "assistant") and isinstance(entry.get("message"), dict):
+        if entry.get("isMeta") or entry.get("isSidechain"):
+            return None
+        content = entry["message"].get("content")
+        if kind == "user" and isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return None
+        text = text_of(content)
+        return (kind, text) if text.strip() else None
+    # Codex: {"type": "event_msg", "payload": {"type": "user_message" | "agent_message", "message": ...}}
+    payload = entry.get("payload")
+    if kind == "event_msg" and isinstance(payload, dict):
+        role = {"user_message": "user", "agent_message": "assistant"}.get(payload.get("type"))
+        text = payload.get("message")
+        return (role, text) if role and isinstance(text, str) and text.strip() else None
+    # agy: {"type": "USER_INPUT" | "PLANNER_RESPONSE", "content": ...}
+    if kind in ("USER_INPUT", "PLANNER_RESPONSE") and isinstance(entry.get("content"), str):
+        text = entry["content"]
+        if kind == "USER_INPUT":
+            text = re.sub(r"</?USER_REQUEST>", "", text).strip()
+        return ("user" if kind == "USER_INPUT" else "assistant", text) if text.strip() else None
+    return None
+
+
+def from_transcript(path):
+    """(last assistant reply, last user prompt) from a transcript; either can be None."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - TAIL_BYTES))
+        data = f.read().decode("utf-8", "replace")
+    reply = prompt = None
+    for line in reversed(data.splitlines()):
+        try:
+            found = turn(json.loads(line))
+        except ValueError:
+            continue
+        if not found:
+            continue
+        role, text = found
+        if role == "assistant" and reply is None and prompt is None:
+            reply = text
+        elif role == "user" and prompt is None:
+            prompt = text
+            break
+    return reply, prompt
+
+
+def log(name, record):
+    folder = state_dir()
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def run_hook(raw, harness, config):
+    """Everything the hook does. Returns nothing; problems go to the error log."""
+    try:
+        event = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        event = {}
+    if not isinstance(event, dict):
+        event = {}
+    session = event.get("session_id") or event.get("conversationId") or ""
+    base = {"harness": harness or "", "session": session, "cwd": event.get("cwd") or ""}
+    try:
+        rules, skip = load_config(config)
+        if not rules:
+            return
+        reply = event.get("last_assistant_message")
+        prompt = event.get("prompt") or event.get("lastUserInput")
+        transcript = event.get("transcript_path") or event.get("transcriptPath")
+        needs_prompt = bool(skip) or any(r["short_prompt"] for r in rules)
+        if transcript and (not isinstance(reply, str) or (prompt is None and needs_prompt)):
+            try:
+                found_reply, found_prompt = from_transcript(transcript)
+            except OSError as e:
+                found_reply = found_prompt = None
+                log("replycheck-errors.log", dict(base, time=now(), error="can't read the transcript: %s" % e))
+            reply = reply if isinstance(reply, str) else found_reply
+            prompt = prompt if prompt is not None else found_prompt
+        if not isinstance(reply, str) or not reply.strip():
+            return
+        if isinstance(prompt, str) and any(p.search(prompt) for p in skip):
+            return
+        for rule, line in check(reply, rules, prompt if isinstance(prompt, str) else None):
+            log("replycheck.log", dict(base, time=now(), rule=rule, line=line[:500]))
+    except Exception as e:  # report-only: nothing may reach the agent or stop the turn
+        try:
+            log("replycheck-errors.log", dict(base, time=now(), error="%s: %s" % (type(e).__name__, e)))
+        except Exception:
+            pass
+
+
+def report(days):
+    path = os.path.join(state_dir(), "replycheck.log")
+    since = datetime.datetime.now().astimezone() - datetime.timedelta(days=days)
+    counts, sessions = {}, {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    hit = json.loads(line)
+                    when = datetime.datetime.fromisoformat(hit["time"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if when >= since:
+                    counts[hit["rule"]] = counts.get(hit["rule"], 0) + 1
+                    sessions.setdefault(hit["rule"], set()).add(hit.get("session"))
+    if not counts:
+        print("No hits in the last %d days." % days)
+        return 0
+    print("Hits in the last %d days (rule, hits, sessions):" % days)
+    for rule in sorted(counts, key=lambda r: -counts[r]):
+        print("  %s  %d  %d" % (rule, counts[rule], len(sessions[rule])))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Report-only end-of-turn reply check.")
+    parser.add_argument("command", choices=("hook", "check", "report"))
+    parser.add_argument("file", nargs="?", help="check: the reply to check (default: stdin)")
+    parser.add_argument("--harness", default="", help="hook: the harness name to log")
+    parser.add_argument("--prompt", help="check: the user's prompt, for the short_prompt limit")
+    parser.add_argument("--days", type=int, default=7, help="report: how many days back")
+    parser.add_argument("--config", default=None, help="the rules (default: ~/.config/allthatstack/replycheck.json)")
+    args = parser.parse_args(argv)
+    config = args.config or default_config()
+
+    if args.command == "hook":
+        try:
+            raw = sys.stdin.read()
+        except Exception:
+            raw = ""
+        run_hook(raw, args.harness, config)
+        return 0
+    if args.command == "report":
+        return report(args.days)
+    try:
+        rules = load_rules(config)
+    except ConfigError as e:
+        print("replycheck: %s" % e, file=sys.stderr)
+        return 2
+    if not rules:
+        print("replycheck: no rules in %s" % config, file=sys.stderr)
+        return 2
+    if args.file:
+        with open(args.file, encoding="utf-8") as f:
+            reply = f.read()
+    else:
+        reply = sys.stdin.read()
+    hits = check(reply, rules, args.prompt)
+    for rule, line in hits:
+        print("%s: %s" % (rule, line))
+    return 1 if hits else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

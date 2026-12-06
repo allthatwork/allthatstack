@@ -1,0 +1,46 @@
+{
+  "skip_prompts": ["^\\[T3 Code: the agent in T3 thread"],
+  "rules": [
+    {
+      "name": "asks-permission",
+      "why": "The reply ends by asking whether to do an obvious next step instead of doing it.",
+      "last_lines": 3,
+      "patterns": [
+        "\\b(should|shall|can|may) I\\b[^.!]*\\?",
+        "\\bwant me to\\b",
+        "\\bwould you like (me )?to\\b",
+        "\\blet me know if you('d| would)? (like|want)\\b",
+        "\\bif you('d| would)? like,? I (can|could|will)\\b",
+        "\\b(say|reply) (the word|go|yes)\\b",
+        "^\\W*(go|proceed|ok|okay)\\?\\W*$"
+      ]
+    },
+    {
+      "name": "hands-work-back",
+      "why": "The reply gives the user a command to run or a step to do that the agent could do itself.",
+      "patterns": [
+        "\\byou('ll| will)? (need|have) to (run|paste|type|execute|restart|install|merge|approve|enable|copy|sign in|log in)\\b",
+        "\\b(you can|you could|you should|please) (run|paste|type|execute|restart|install|merge|approve|enable)\\b",
+        "\\bthe (simplest|easiest|quickest) (fix|way|option) is (for you )?to\\b",
+        "\\b(yours|for you) to (do|run|clear|fill in|check|handle)\\b",
+        "\\bon your (end|side)\\b",
+        "\\bin your terminal\\b"
+      ]
+    },
+    {
+      "name": "long-reply",
+      "why": "The reply runs long: over 350 words, or over 120 words after a prompt of 30 words or fewer.",
+      "max_words": 350,
+      "short_prompt": { "words": 30, "max_words": 120 }
+    },
+    {
+      "name": "leaves-work-open",
+      "why": "The reply lists agreed work as still open or queued instead of doing it.",
+      "patterns": [
+        "^[#>*\\-\\s]*(still open|queued( next)?|next steps?|next up|left to do|what'?s left|remaining( work)?|open items|not done( yet)?|to ?do( next)?)\\s*\\**\\s*(:|$)",
+        "\\b(still open|queued next|left for later|not started yet|haven't started)\\b",
+        "\\b(in|for) a (later|future|separate|follow-up) (session|turn|pass)\\b"
+      ]
+    }
+  ]
+}

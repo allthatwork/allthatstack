@@ -89,6 +89,28 @@ Fork this repo and edit `stack.json`:
 
 Then run the tests: `python3 -m unittest discover -s tests`. They run the sync against a throwaway home folder and local fixture repos, with no network.
 
+## The reply check
+
+`replycheck.py` is an end-of-turn hook that reads an agent's final reply, matches it against your rules and logs each hit. It is report-only: it never blocks the agent, never changes the reply and prints nothing, and a broken rule file only goes to its error log. Run it this way for a while, look at what it catches, and fix your rules before you think about anything stricter.
+
+Your rules live in `~/.config/allthatstack/replycheck.json`, outside this repo. [`replycheck.example.json`](replycheck.example.json) is a starting point with four rules: a reply that ends by asking whether to do an obvious next step, one that hands the user a command or a step to do, one that runs long, and one that lists work as still open or queued. A rule has a `name` and either `patterns` (regular expressions, case-insensitive, matched line by line outside code blocks, optionally only in the `last_lines`) or `max_words`, with an optional `short_prompt` limit for replies to short questions. `skip_prompts` leaves out replies to prompts that match, for prompts written by another agent rather than a person.
+
+```sh
+mkdir -p ~/.config/allthatstack
+cp ~/.agents/sources/allthatstack/replycheck.example.json ~/.config/allthatstack/replycheck.json
+~/.agents/sources/allthatstack/replycheck.py check reply.md --prompt "Is it done?"   # try the rules on a reply
+~/.agents/sources/allthatstack/replycheck.py report                                # hits per rule, last 7 days
+```
+
+Hits go to `~/.local/state/allthatstack/replycheck.log`, one JSON line each: time, harness, session, folder, rule and the matching line.
+
+Wiring it into each harness (the `|| true` keeps a missing clone from ever stopping a turn):
+
+- **Claude Code**: a `Stop` hook in `~/.claude/settings.json`: `/usr/bin/python3 "$HOME/.agents/sources/allthatstack/replycheck.py" hook --harness claude-code || true`. It reads `last_assistant_message` from the hook's input.
+- **Codex**: the same command with `--harness codex`, as a `[[hooks.Stop]]` entry in `~/.codex/config.toml` (or `hooks.json`). Codex skips a hook until it is trusted, so trust it once in Codex.
+- **agy** (Antigravity CLI): a group in `~/.gemini/config/hooks.json`: `{"replycheck": {"Stop": [{"command": "<the same command> --harness agy", "timeout": 10}]}}`. agy passes no reply, so the hook reads the last answer from `transcriptPath` and the prompt from `lastUserInput`.
+- **Pi**: no command hooks, but extensions. Link [`harness/pi-replycheck.ts`](harness/pi-replycheck.ts) into `~/.pi/agent/extensions/`. On `agent_settled` it sends the last reply and prompt to the same hook.
+
 ## Credits
 
 The skills are their authors' work, under their own MIT licenses. This repo only links them.
