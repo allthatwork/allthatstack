@@ -1,0 +1,173 @@
+{
+  "sources": {
+    "pstack": {
+      "url": "https://github.com/cursor/plugins.git",
+      "path": "~/.agents/sources/cursor-plugins",
+      "author": "Lauren Tan",
+      "license": "MIT"
+    },
+    "ponytail": {
+      "url": "https://github.com/DietrichGebert/ponytail.git",
+      "path": "~/.agents/sources/ponytail",
+      "author": "Dietrich Gebert",
+      "license": "MIT"
+    },
+    "tstack": {
+      "url": "https://github.com/t3dotgg/tstack.git",
+      "path": "~/.agents/sources/tstack",
+      "author": "Theo Browne",
+      "license": "MIT"
+    },
+    "avoid-ai-writing": {
+      "url": "https://github.com/conorbronsdon/avoid-ai-writing.git",
+      "path": "~/.agents/skills/avoid-ai-writing",
+      "author": "Conor Bronsdon",
+      "license": "MIT"
+    }
+  },
+  "skills": [
+    {
+      "name": "correct",
+      "source": "pstack",
+      "folder": "pstack/skills/correct",
+      "mode": "name-only",
+      "job": "turn repeated corrections into checks"
+    },
+    {
+      "name": "no-prose",
+      "source": "pstack",
+      "folder": "pstack/skills/no-prose",
+      "mode": "name-only",
+      "job": "audit agent-facing prose, enforce what can be enforced",
+      "rewrites": [
+        {
+          "find": "`.cursor/rules/**`, `.cursor/skills/**`",
+          "replace": "`.agents/skills/**`, other skill folders such as `.claude/skills/**`"
+        },
+        {
+          "find": "](../poteto-mode/playbooks/eval.md)",
+          "replace": "]({clone}/pstack/skills/poteto-mode/playbooks/eval.md)"
+        }
+      ]
+    },
+    {
+      "name": "principle-encode-lessons-in-structure",
+      "source": "pstack",
+      "folder": "pstack/skills/principle-encode-lessons-in-structure",
+      "mode": "name-only",
+      "job": "the principle no-prose applies"
+    },
+    {
+      "name": "create-verification-skill",
+      "source": "pstack",
+      "folder": "pstack/skills/create-verification-skill",
+      "mode": "name-only",
+      "job": "write a repo's verification skill",
+      "rewrites": [
+        {
+          "find": ".cursor/skills/verify-<app>/",
+          "replace": ".agents/skills/verify-<app>/",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "name": "maintain-verification-skill",
+      "source": "pstack",
+      "folder": "pstack/skills/maintain-verification-skill",
+      "mode": "name-only",
+      "job": "keep a verification skill current",
+      "rewrites": [
+        {
+          "find": "`.cursor/skills/verify-*/`",
+          "replace": "`.agents/skills/verify-*/`"
+        }
+      ]
+    },
+    {
+      "name": "reflect",
+      "source": "pstack",
+      "folder": "pstack/skills/reflect",
+      "mode": "name-only",
+      "job": "turn a session's lessons into skill edits",
+      "rewrites": [
+        {
+          "find": "Never edit a skill under `plugins/cache/`.",
+          "replace": "Never edit a skill under `plugins/cache/` or `~/.agents/sources/`, or a link or built folder that a sync manages in `~/.agents/skills/`."
+        },
+        {
+          "find": "`.cursor/skills/<skill>/` or `~/.cursor/skills/<skill>/`",
+          "replace": "`.agents/skills/<skill>/` in the project, or `~/.agents/skills/` for every project (under a new name when a sync manages the existing one)"
+        }
+      ]
+    },
+    {
+      "name": "ponytail-review",
+      "source": "ponytail",
+      "folder": "skills/ponytail-review",
+      "mode": "name-only",
+      "job": "review by one model"
+    },
+    {
+      "name": "ponytail-audit",
+      "source": "ponytail",
+      "folder": "skills/ponytail-audit",
+      "mode": "name-only",
+      "job": "one-time audit of a whole repo"
+    },
+    {
+      "name": "ponytail",
+      "source": "ponytail",
+      "folder": "skills/ponytail",
+      "mode": "name-only",
+      "job": "writing the code (on trial)"
+    },
+    {
+      "name": "council",
+      "source": "tstack",
+      "folder": "skills/council",
+      "job": "review by several models"
+    },
+    {
+      "name": "modernize",
+      "source": "tstack",
+      "folder": "skills/modernize",
+      "job": "bring an old pull request up to date"
+    },
+    {
+      "name": "sol-loop",
+      "source": "tstack",
+      "folder": "skills/sol-loop",
+      "job": "pull requests"
+    },
+    {
+      "name": "takeover",
+      "source": "tstack",
+      "folder": "skills/takeover",
+      "job": "take over a pull request"
+    },
+    {
+      "name": "file-pr",
+      "source": "tstack",
+      "folder": "skills/file-pr",
+      "job": "file a pull request"
+    },
+    {
+      "name": "babysit-pr",
+      "source": "tstack",
+      "folder": "skills/babysit-pr",
+      "job": "watch a pull request through review and CI"
+    },
+    {
+      "name": "leaving-pr-comments",
+      "source": "tstack",
+      "folder": "skills/leaving-pr-comments",
+      "job": "comments on GitHub"
+    },
+    {
+      "name": "avoid-ai-writing",
+      "source": "avoid-ai-writing",
+      "job": "writing"
+    }
+  ]
+}

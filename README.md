@@ -1,0 +1,103 @@
+# allthatstack
+
+The stack All That Work is built with: one set of agent skills for every harness.
+
+We use skills from four other people's repos, and we want the same set in Claude Code, Codex, Pi, agy and Hermes. Each harness looks for skills in its own folder, and some of these skills start on their own when we only want them when we ask. allthatstack is the thin layer that fixes that. It clones each upstream repo, links the skills we picked into every harness, and wraps the ones that should run only when asked by name. It pulls the upstream repos and never copies their skills, so credit stays with the authors and nothing goes stale.
+
+The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine): turn the mistakes agents repeat into checks, and keep only the prose that earns its place.
+
+## Who owns each job
+
+| Job | Skill | From |
+| --- | --- | --- |
+| Pull requests: filing, watching, taking over, bringing old ones up to date, comments | `file-pr`, `babysit-pr`, `takeover`, `modernize`, `leaving-pr-comments`, `sol-loop` | tstack |
+| Turning corrections into checks | `correct`, with `principle-encode-lessons-in-structure` | pstack |
+| The prose audit | `no-prose` | pstack |
+| Verification skills for a repo | `create-verification-skill`, `maintain-verification-skill` | pstack |
+| Turning a session's lessons into skill edits | `reflect` | pstack |
+| Review by one model | `ponytail-review` | ponytail |
+| Review by several models | `council` | tstack |
+| A one-time audit of a whole repo | `ponytail-audit` | ponytail |
+| Writing the code (on trial) | `ponytail` | ponytail |
+| Writing | `avoid-ai-writing` | avoid-ai-writing |
+
+The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills and avoid-ai-writing are linked as their authors ship them. `allthatstack.py list` prints the same list from the manifest.
+
+## What is left out, and why
+
+- pstack's `poteto-mode` and `setup-pstack`: they carry Lauren Tan's own pull request habits and a model pick per role. tstack owns pull requests here.
+- pstack's `unslop`: avoid-ai-writing covers writing. `ketchup`, `recall` and `swarm`: we have other tools for those jobs, and two of the names clash with tools we already use.
+- The ponytail plugin and its hooks: they put its rules into every session. We want its skills only when asked. Also `ponytail-debt`, `ponytail-gain` and `ponytail-help`.
+
+## Install
+
+You need git and Python 3.9 or later (the `python3` that ships with macOS works). Nothing else.
+
+```sh
+git clone https://github.com/allthatwork/allthatstack.git ~/.agents/sources/allthatstack
+~/.agents/sources/allthatstack/allthatstack.py sync --dry-run
+~/.agents/sources/allthatstack/allthatstack.py sync
+~/.agents/sources/allthatstack/allthatstack.py doctor
+```
+
+Run `sync` again whenever you like (we run it on every unlock). It pulls each clone and only changes what changed upstream. A second run with nothing new prints nothing.
+
+## What the sync does
+
+- Clones each source in the manifest, or pulls it with `git pull --ff-only`. Never edit a clone in place: a local change makes the pull fail.
+- `~/.agents/skills/<name>` becomes a symlink into the clone (mode `link`), or a folder the sync builds (mode `name-only`). Pi and agy read this folder directly.
+- `~/.claude/skills/<name>` (Claude Code) and `~/.codex/skills/<name>` (Codex) become symlinks to `~/.agents/skills/<name>`, when that harness is installed.
+- A name-only folder holds a rewritten `SKILL.md` with `disable-model-invocation: true` in its header (Claude Code and Pi read it), an `agents/openai.yaml` with only `policy.allow_implicit_invocation: false` (Codex reads it), and symlinks into the clone for everything else. It is rebuilt only when upstream changed.
+- Rewrites in the manifest adapt a name-only `SKILL.md` to this layout. The pstack skills name Cursor's folders (`.cursor/skills`, `.cursor/rules`), so those become `.agents/skills`. `no-prose` links to a playbook inside `poteto-mode`, which we don't link, so that link becomes the file's full path in the clone. When upstream changes and a rewrite no longer finds its text, the sync fails loudly and keeps the last good build.
+- A plain file or folder in the way is moved to `~/.agents/replaced-<date>/`, never deleted. A missing clone, or a skill upstream moved, leaves the existing link alone and is reported. One failure doesn't stop the rest; the exit code is 1 at the end.
+
+`doctor` shows, per harness, which skills are linked and which are missing, and which clones are stale or absent. `sync --dry-run` shows what would change and changes nothing (it still fetches).
+
+### Hermes
+
+Hermes reads skills from `skills.external_dirs` in `~/.hermes/config.yaml`. It is opt-in: add `"hermes": true` to your local manifest. The sync then builds `~/.agents/hermes-skills`, one folder per `link` skill with a real `SKILL.md` (Hermes warns about a skill file that resolves outside the folders it was given) and links for the rest, and adds that folder to `skills.external_dirs`. It changes nothing else in the config.
+
+Two kinds of skill stay out of it. Name-only skills: Hermes offers every skill it can see to the model and has no switch for "only when asked", so to use one in Hermes, ask it to read that skill's `SKILL.md` in `~/.agents/skills` and follow it. And skills Hermes already has in its own `~/.hermes/skills`: Hermes reads its own copy first, so a second one would only hide behind it.
+
+## Your own skills: the local manifest
+
+Your personal sources and skills go in `~/.config/allthatstack/stack.local.json`, outside this repo. It has the same shape as `stack.json`, and an entry there replaces a public entry with the same name. For example:
+
+```json
+{
+  "hermes": true,
+  "sources": {
+    "hallmark": { "url": "https://github.com/Nutlope/hallmark.git", "path": "~/.agents/sources/hallmark" },
+    "my-tool": { "url": "https://github.com/me/my-tool.git", "path": "~/my-tool" }
+  },
+  "skills": [
+    { "name": "hallmark", "source": "hallmark", "folder": "skills/hallmark", "mode": "name-only" },
+    { "name": "my-skill" }
+  ]
+}
+```
+
+- A source with no skills is still cloned and kept current (handy for a tool you run from a clone).
+- A skill with no `source` is a folder you keep yourself in `~/.agents/skills/<name>`. The sync only adds the harness links.
+
+## Make it yours
+
+Fork this repo and edit `stack.json`:
+
+- `sources`: a name, the git `url`, and the `path` to clone it to (starting with `~/`). `author` and `license` are shown by `list`.
+- `skills`: `name`, `source`, `folder` (the skill's folder inside the clone), `mode` (`link`, the default, or `name-only`), an optional `job`, and for name-only skills optional `rewrites`: `find`, `replace` and `count` (how many times `find` must appear, 1 by default). In `replace`, `{clone}` stands for the clone's full path.
+
+Then run the tests: `python3 -m unittest discover -s tests`. They run the sync against a throwaway home folder and local fixture repos, with no network.
+
+## Credits
+
+The skills are their authors' work, under their own MIT licenses. This repo only links them.
+
+- [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan
+- [ponytail](https://github.com/DietrichGebert/ponytail) by Dietrich Gebert
+- [tstack](https://github.com/t3dotgg/tstack) by Theo Browne
+- [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing) by Conor Bronsdon
+
+## License
+
+MIT. See [LICENSE](LICENSE).
