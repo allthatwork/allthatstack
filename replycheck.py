@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""replycheck: a report-only end-of-turn hook that checks an agent's final reply against rules.
+"""replycheck: an end-of-turn hook that checks an agent's final reply against rules.
 
 Each harness runs it when the agent finishes a turn. It reads the final reply, matches it against
-the rules in your config, and writes one log line per hit. It never blocks, never changes the
-reply and never prints to the agent: a broken config or a missing transcript is written to the
-error log and the hook still exits 0.
+the rules in your config, and writes one log line per hit. A rule with "send_back" (a message to
+the agent) also sends the agent back to work: the hook prints the harness's "don't stop yet"
+answer with that message, once per turn (never on a turn that a send-back already started).
+Rules without it only log. It never changes the reply: a broken config or a missing transcript
+is written to the error log and the hook prints nothing and exits 0.
 
     replycheck.py hook [--harness NAME]   read the harness's end-of-turn JSON on stdin, log the hits
     replycheck.py check [FILE] [--prompt TEXT]
@@ -16,7 +18,7 @@ Files:
 
     ~/.config/allthatstack/replycheck.json   your rules (replycheck.example.json shows the shape)
     ~/.local/state/allthatstack/replycheck.log         one JSON line per hit: time, harness,
-                                                       session, cwd, rule, line
+                                                       session, cwd, rule, line, sent_back
     ~/.local/state/allthatstack/replycheck-errors.log  what went wrong, when something did
 
 The config holds "rules" (each with a name and either "patterns", regular expressions matched
@@ -30,6 +32,13 @@ What it reads from the hook's JSON: the reply from last_assistant_message (Claud
 the Pi extension), else the last assistant message in the transcript (transcript_path or
 transcriptPath: Claude Code, Codex and agy transcripts); the user's last prompt from prompt or
 lastUserInput, else the transcript. Needs Python 3.9 or later, nothing else.
+
+How a send-back reaches each harness: Claude Code and Codex get {"decision": "block", "reason":
+...} on stdout, and their stop_hook_active flag stops a second send-back in a row. agy gets
+{"decision": "continue", "reason": ...}, guarded by its continuationActive flag, and only when
+the turn ended normally (terminationReason NO_TOOL_CALL). Pi's extension gets {"send_back": ...}
+and sends it as the next user message. Every send-back starts with MARKER, and a turn whose
+prompt starts with it is never sent back again.
 """
 
 import argparse
@@ -39,6 +48,8 @@ import os
 import re
 import sys
 
+MARKER = "[replycheck]"
+SEND_BACK_HARNESSES = ("claude-code", "codex", "agy", "pi")
 TAIL_BYTES = 8 * 1024 * 1024  # a transcript can be large; the last turn is near the end
 MAX_HITS_PER_RULE = 5
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -97,8 +108,11 @@ def load_config(path):
         if short is not None and not (isinstance(short, dict) and isinstance(short.get("words"), int)
                                       and isinstance(short.get("max_words"), int)):
             raise ConfigError("%s: rule %r: short_prompt needs words and max_words" % (path, name))
+        send_back = rule.get("send_back")
+        if send_back is not None and not (isinstance(send_back, str) and send_back.strip()):
+            raise ConfigError("%s: rule %r: send_back must be the message to send the agent" % (path, name))
         rules.append({"name": name, "patterns": compiled, "last_lines": last, "max_words": max_words,
-                      "short_prompt": short})
+                      "short_prompt": short, "send_back": send_back})
     return rules, skip
 
 
@@ -224,8 +238,30 @@ def log(name, record):
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def send_back_message(hits, rules):
+    """The message for the agent from the hit rules that have send_back, or None."""
+    by_name = {r["name"]: r for r in rules}
+    seen, parts = set(), []
+    for name, _ in hits:
+        message = by_name[name]["send_back"]
+        if message and name not in seen:
+            seen.add(name)
+            parts.append(message.strip())
+    return ("%s %s" % (MARKER, " ".join(parts))) if parts else None
+
+
+def answer(harness, message):
+    """What the hook prints so the harness keeps the agent going with message."""
+    if harness == "pi":
+        return json.dumps({"send_back": message})
+    if harness == "agy":
+        return json.dumps({"decision": "continue", "reason": message})
+    return json.dumps({"decision": "block", "reason": message})
+
+
 def run_hook(raw, harness, config):
-    """Everything the hook does. Returns nothing; problems go to the error log."""
+    """Everything the hook does. Returns what to print (a send-back) or None; problems go to the
+    error log."""
     try:
         event = json.loads(raw) if raw.strip() else {}
     except ValueError:
@@ -237,7 +273,7 @@ def run_hook(raw, harness, config):
     try:
         rules, skip = load_config(config)
         if not rules:
-            return
+            return None
         reply = event.get("last_assistant_message")
         prompt = event.get("prompt") or event.get("lastUserInput")
         transcript = event.get("transcript_path") or event.get("transcriptPath")
@@ -251,16 +287,25 @@ def run_hook(raw, harness, config):
             reply = reply if isinstance(reply, str) else found_reply
             prompt = prompt if prompt is not None else found_prompt
         if not isinstance(reply, str) or not reply.strip():
-            return
+            return None
         if isinstance(prompt, str) and any(p.search(prompt) for p in skip):
-            return
-        for rule, line in check(reply, rules, prompt if isinstance(prompt, str) else None):
-            log("replycheck.log", dict(base, time=now(), rule=rule, line=line[:500]))
-    except Exception as e:  # report-only: nothing may reach the agent or stop the turn
+            return None
+        hits = check(reply, rules, prompt if isinstance(prompt, str) else None)
+        message = send_back_message(hits, rules)
+        again = (bool(event.get("stop_hook_active")) or bool(event.get("continuationActive"))
+                 or event.get("terminationReason") not in (None, "NO_TOOL_CALL")
+                 or (isinstance(prompt, str) and prompt.lstrip().startswith(MARKER)))
+        sending = bool(message) and harness in SEND_BACK_HARNESSES and not again
+        for rule, line in hits:
+            log("replycheck.log", dict(base, time=now(), rule=rule, line=line[:500],
+                                       sent_back=sending and bool(next(r for r in rules if r["name"] == rule)["send_back"])))
+        return answer(harness, message) if sending else None
+    except Exception as e:  # nothing may break the turn: log it and let the agent stop
         try:
             log("replycheck-errors.log", dict(base, time=now(), error="%s: %s" % (type(e).__name__, e)))
         except Exception:
             pass
+        return None
 
 
 def report(days):
@@ -288,7 +333,7 @@ def report(days):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Report-only end-of-turn reply check.")
+    parser = argparse.ArgumentParser(description="End-of-turn reply check.")
     parser.add_argument("command", choices=("hook", "check", "report"))
     parser.add_argument("file", nargs="?", help="check: the reply to check (default: stdin)")
     parser.add_argument("--harness", default="", help="hook: the harness name to log")
@@ -303,7 +348,9 @@ def main(argv=None):
             raw = sys.stdin.read()
         except Exception:
             raw = ""
-        run_hook(raw, args.harness, config)
+        out = run_hook(raw, args.harness, config)
+        if out:
+            print(out)
         return 0
     if args.command == "report":
         return report(args.days)

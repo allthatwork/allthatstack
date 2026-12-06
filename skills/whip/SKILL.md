@@ -1,0 +1,49 @@
+---
+name: whip
+description: Every 15 minutes, finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going. Leaves real decisions alone. Run by a T3 schedule. Use when asked to run the whip.
+---
+
+# Whip
+
+Agents often end a turn on a question whose answer is obviously yes, on a question they already answered themselves, or on "I haven't looked into that". The user then has to write "do it", "decide it yourself" or "look into it". This loop writes that message instead.
+
+## Steps
+
+1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. For each, it shows the last message to the agent and the agent's final message.
+2. `RESULT: nothing waiting`: settle this thread (`t3_thread_organize`, `action: "settle"`, no `threadId`; never archive, which kills the run) and stop.
+3. For each thread, decide **nudge** or **leave**, reading the final message against the thread's request. When unsure, read more of the thread with `t3_thread_read`. When still unsure, leave.
+4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave --class <class> --why "<one line, quoting the stop>"`. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
+5. Reply in one line (nudged N, left M), then settle this thread.
+
+## Nudge when the final message
+
+- asks permission for the next step of work the user already asked for. "Want me to install it and restart the TV?" after "update the TV". "Should I go ahead?" on a plan the user already agreed to. "Want me to commit and push?".
+- asks the user a question the agent already has the answer to. It names its own preference ("my preference", "I'd lean toward", "my pick", "I'd use"), or the call is technical and so the agent's to make: names in code, flags and metrics, API shape, defaults, which file or quant, the order of steps, reworking a PR or opening a new one. When the user handed the work over ("take it on", "you orchestrate"), deciding is part of the job.
+- says something checkable wasn't checked: "I haven't looked into what it is", "not investigated yet", "I haven't confirmed that".
+- hands the user a step the agent can do itself: a command to run, "tell me when it's unlocked", "you can test it now", when the agent has the access (shell, browser, vault, API key).
+- stops partway through agreed work, or ends on "next I'll…", especially after the user said they're away or asleep, or said "get it all done".
+- waits on something that has already happened or can be checked now ("when that run finishes", and it has).
+- lists open items it could just do: "Still open:", "One open item:", "Left to do".
+
+## Leave it when
+
+- the work is done and the message only reports.
+- the decision is really the user's: taste they own (how the product looks and reads, a voice, wording published under their name), money, production deploys, posting publicly or to someone else's repo unless the thread already approved it, deleting their data, or anything needing their hands (a power button, their phone, a password not in the vault).
+- the user said to stop or hold off on that thing in this thread.
+- it answered a question and nothing is pending.
+- an earlier nudge went in for the same stop and it stopped again for the same reason. Record `leave` with "stuck: <why>".
+- the thread is at the 24-hour nudge cap the script shows.
+
+If a message mixes real questions with ones it can answer or work it can do, nudge it to decide those and do the work, and keep only the real questions for the user.
+
+## The nudge
+
+Short, plain, specific, no questions. Start with `[whip]`. Name what to do and how to report:
+
+- `[whip] Yes, go ahead: install build 5 and restart the TV. You don't need to ask before steps like this.`
+- `[whip] Decide these yourself, with your own recommendations: rework #93, name it recur, T engine-wide first, refuse unknown keys. Then carry on.`
+- `[whip] Look into the Hermes process now: what started it, whether it's still needed, and stop it if it's stale.`
+- `[whip] You have the vault and the admin page, so do the Vaultwarden setup yourself.`
+- `[whip] Keep going with the rest of the plan until it's done. Reply when it's finished or something truly needs the user.`
+
+Never do the thread's work yourself, never message anyone else, and never change a thread's settings.

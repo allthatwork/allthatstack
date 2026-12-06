@@ -111,7 +111,7 @@ class SweepTest(unittest.TestCase):
         self.assertNotIn("`fact`", out)
         self.assertIn("- from: demo, mini, 2026-12-01", out)
         self.assertIn("with no `Enforced by:` line: 1", out)
-        self.assertTrue(out.rstrip().endswith("RESULT: 2 notes to group"))
+        self.assertTrue(out.rstrip().endswith("RESULT: 2 notes and 0 whip nudges to group"))
         self.assertNotIn(TOKEN, out)
 
     def test_without_unmarked_kinds_only_nothing_yet_counts(self):
@@ -133,7 +133,7 @@ class SweepTest(unittest.TestCase):
         with open(os.path.join(self.home, ".local", "state", "allthatstack", "correction-sweep.json")) as f:
             self.assertEqual(sorted(json.load(f)["reported"]), ["asks-twice", "old-rule"])
         out = self.run_script("list")[1]
-        self.assertTrue(out.rstrip().endswith("RESULT: nothing to file (no new notes without a check)"))
+        self.assertTrue(out.rstrip().endswith("RESULT: nothing to file (no new notes without a check, no new whip nudges)"))
         self.assertIn("`asks-twice`", self.run_script("list", "--all")[1])
 
     def test_changed_note_comes_back(self):
@@ -167,6 +167,38 @@ class SweepTest(unittest.TestCase):
         code, out, _ = self.run_script("list")
         self.assertEqual(code, 1)
         self.assertTrue(out.rstrip().endswith("RESULT: failed (settings)"))
+
+    def write_whip_log(self, entries):
+        path = os.path.join(self.home, ".local", "state", "allthatstack", "whip.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+
+    def test_whip_nudges_are_listed_and_marked_reported(self):
+        self.write_whip_log([
+            {"at": "2026-12-06T20:00:00.000Z", "thread": "t1", "title": "Pipeline", "verdict": "nudge",
+             "class": "asks-what-it-knows", "why": "asked rework or new PR, its own pick was rework"},
+            {"at": "2026-12-06T21:00:00.000Z", "thread": "t2", "title": "TV", "verdict": "nudge",
+             "class": "asks-what-it-knows", "why": "asked which build, named its pick"},
+            {"at": "2026-12-06T21:30:00.000Z", "thread": "t3", "title": "Done", "verdict": "leave", "class": "none", "why": "report"},
+        ])
+        out = self.run_script("list")[1]
+        self.assertIn("## asks-what-it-knows (2)", out)
+        self.assertIn("- 2026-12-06, TV: asked which build, named its pick", out)
+        self.assertNotIn("Done", out.split("# Stops the whip nudged")[1])
+        self.assertTrue(out.rstrip().endswith("RESULT: 2 notes and 2 whip nudges to group"))
+        code, out, _ = self.run_script("file", "--title", "T", "--body", self.body, "--whip")
+        self.assertEqual(code, 0)
+        self.assertNotIn("# Stops the whip nudged", self.run_script("list")[1])
+        self.write_whip_log([{"at": "2026-12-07T01:00:00.000Z", "thread": "t4", "title": "New", "verdict": "nudge",
+                              "class": "didnt-check", "why": "said it hadn't looked into it"}])
+        self.assertIn("## didnt-check (1)", self.run_script("list")[1])
+
+    def test_file_needs_notes_or_whip(self):
+        code, out, _ = self.run_script("file", "--title", "T", "--body", self.body)
+        self.assertEqual(code, 1)
+        self.assertTrue(out.rstrip().endswith("RESULT: failed (no notes)"))
 
     def test_bad_token_fails_without_printing_it(self):
         with open(os.path.join(self.home, ".hindsight", "coding-agent.json"), "w") as f:

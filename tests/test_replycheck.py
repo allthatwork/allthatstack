@@ -85,9 +85,66 @@ class ReplyCheckTest(unittest.TestCase):
                               input=raw if raw is not None else json.dumps(event), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(done.returncode, 0)
-        self.assertEqual(done.stdout, "", "the hook must say nothing to the agent")
+        if done.stdout.strip():  # a send-back: one JSON answer for the harness, nothing else
+            self.assertIn(set(json.loads(done.stdout)), ({"decision", "reason"}, {"send_back"}))
         self.assertEqual(done.stderr, "")
         return self.read("replycheck.log")
+
+    def hook_out(self, event, harness="claude-code", config=None):
+        """Run the hook with send_back rules and return what it printed (None for nothing)."""
+        env = dict(os.environ, ALLTHATSTACK_STATE_DIR=self.state)
+        done = subprocess.run([sys.executable, SCRIPT, "hook", "--harness", harness, "--config", config or self.send_back_config()],
+                              input=json.dumps(event), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return json.loads(done.stdout) if done.stdout.strip() else None
+
+    def send_back_config(self):
+        with open(EXAMPLE, encoding="utf-8") as f:
+            data = json.load(f)
+        for rule in data["rules"]:
+            rule.pop("send_back", None)
+            if rule["name"] == "asks-permission":
+                rule["send_back"] = "Do the obvious next step now."
+        path = os.path.join(self.tmp, "send-back.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    def test_send_back_blocks_the_stop_in_claude_code_and_codex(self):
+        event = {"session_id": "b1", "last_assistant_message": "Built it. Want me to deploy it?", "prompt": "Build and deploy it."}
+        for harness in ("claude-code", "codex"):
+            self.assertEqual(self.hook_out(event, harness),
+                             {"decision": "block", "reason": "[replycheck] Do the obvious next step now."})
+        log = self.read("replycheck.log")
+        self.assertTrue(log and all(hit["sent_back"] for hit in log))
+
+    def test_send_back_for_agy_and_pi(self):
+        event = {"conversationId": "a1", "last_assistant_message": "Done. Should I push it?", "terminationReason": "NO_TOOL_CALL"}
+        self.assertEqual(self.hook_out(event, "agy"), {"decision": "continue", "reason": "[replycheck] Do the obvious next step now."})
+        self.assertEqual(self.hook_out(event, "pi"), {"send_back": "[replycheck] Do the obvious next step now."})
+
+    def test_send_back_only_once(self):
+        reply = "Done. Should I push it?"
+        self.assertIsNone(self.hook_out({"last_assistant_message": reply, "stop_hook_active": True}))
+        self.assertIsNone(self.hook_out({"last_assistant_message": reply, "continuationActive": True}, "agy"))
+        self.assertIsNone(self.hook_out({"last_assistant_message": reply, "terminationReason": "USER_CANCELED"}, "agy"))
+        self.assertIsNone(self.hook_out({"last_assistant_message": reply, "prompt": "[replycheck] Do the obvious next step now."}, "pi"))
+        log = self.read("replycheck.log")
+        self.assertEqual(len(log), 4)
+        self.assertFalse(any(hit["sent_back"] for hit in log))
+
+    def test_example_sends_back_a_question_it_could_answer(self):
+        reply = ("Each step is one PR.\n\n**Questions for you**\n"
+                 "1. Rework this PR (my preference; I'll rebase it onto main first) or open a fresh one?\n"
+                 "2. Name: I'd use `recur`. Fine, or do you prefer another?")
+        out = self.hook_out({"last_assistant_message": reply, "prompt": "Take it on."}, config=EXAMPLE)
+        self.assertTrue(out["reason"].startswith("[replycheck] You asked the user something you already have the answer to"))
+        self.assertEqual({hit["rule"] for hit in self.read("replycheck.log")}, {"asks-what-it-knows"})
+
+    def test_rules_without_send_back_only_log(self):
+        self.assertIsNone(self.hook_out({"last_assistant_message": "Still open:\n- the export test"}))
+        self.assertEqual([hit["rule"] for hit in self.read("replycheck.log")], ["leaves-work-open"])
 
     def read(self, name):
         path = os.path.join(self.state, name)
@@ -194,7 +251,7 @@ class ReplyCheckTest(unittest.TestCase):
 
     def test_example_rules_load(self):
         self.assertEqual([r["name"] for r in replycheck.load_rules(EXAMPLE)],
-                         ["asks-permission", "hands-work-back", "long-reply", "leaves-work-open"])
+                         ["asks-permission", "asks-what-it-knows", "hands-work-back", "long-reply", "leaves-work-open"])
 
 
 if __name__ == "__main__":

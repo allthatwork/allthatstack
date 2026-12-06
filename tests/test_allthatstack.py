@@ -345,7 +345,7 @@ class SyncTest(unittest.TestCase):
         sources, skills, hermes = allthatstack.load_stack(self.home, os.path.join(here, "stack.json"),
                                                          os.path.join(self.tmp, "none.json"))
         self.assertFalse(hermes)
-        self.assertEqual(len(skills), 18)
+        self.assertEqual(len(skills), 19)
         self.assertEqual(sum(s["mode"] == "name-only" for s in skills), 9)
         for skill in skills:
             if skill["source"] == allthatstack.SELF:

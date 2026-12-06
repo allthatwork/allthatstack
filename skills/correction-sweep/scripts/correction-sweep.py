@@ -5,9 +5,14 @@
                                          notes of the kinds in unmarked_kinds with no Enforced by:
                                          line at all) that no earlier sweep card reported (--all:
                                          reported ones too), as Markdown
-    correction-sweep.py file --title T --body FILE --notes ID[,ID...] [--dry-run]
+    correction-sweep.py file --title T --body FILE [--notes ID[,ID...]] [--whip] [--dry-run]
                                          file one card (a GitHub issue, optionally on a project board)
-                                         and record the notes it reports, so the next sweep skips them
+                                         and record the notes it reports (and with --whip, the whip
+                                         nudges listed), so the next sweep skips them
+
+`list` also shows the nudges the whip loop logged since the last card that reported them (its
+log is ~/.local/state/allthatstack/whip.log, or "whip_log" in the settings), grouped by why the
+agent stopped: each nudge is a stop the user would otherwise have had to answer by hand.
 
 Settings come from ~/.config/allthatstack/correction-sweep.json (see correction-sweep.example.json
 beside this folder's SKILL.md). The Hindsight API key is read from the credentials file the settings
@@ -31,6 +36,7 @@ import urllib.request
 
 CONFIG = "~/.config/allthatstack/correction-sweep.json"
 STATE = "~/.local/state/allthatstack/correction-sweep.json"
+WHIP_LOG = "~/.local/state/allthatstack/whip.log"
 PAGE = 500
 NOTHING_YET = re.compile(r"^\s*Enforced by:\s*nothing yet\b", re.IGNORECASE | re.MULTILINE)
 ENFORCED = re.compile(r"^\s*Enforced by:", re.IGNORECASE | re.MULTILINE)
@@ -126,6 +132,23 @@ def save_state(cfg, state):
     os.replace(target + ".tmp", target)
 
 
+def whip_nudges(cfg, since):
+    """The whip's nudges logged after since (an ISO time), oldest first."""
+    out = []
+    try:
+        with open(path(cfg.get("whip_log") or WHIP_LOG), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get("verdict") == "nudge" and (entry.get("at") or "") > (since or ""):
+                    out.append(entry)
+    except OSError:
+        pass
+    return sorted(out, key=lambda e: e["at"])
+
+
 def gh(*args):
     try:
         r = subprocess.run(["gh"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
@@ -162,17 +185,36 @@ def cmd_list(cfg, show_all):
         print()
         print(n["text"].strip())
         print()
-    print("RESULT: %d notes to group" % len(new) if new else "RESULT: nothing to file (no new notes without a check)")
+    nudges = whip_nudges(cfg, load_state(cfg).get("whip_until"))
+    if nudges:
+        groups = {}
+        for e in nudges:
+            groups.setdefault(e.get("class") or "other", []).append(e)
+        print("# Stops the whip nudged")
+        print()
+        print("Each line is a turn the agent ended for no good reason, which the whip loop answered. File with `--whip` to mark them reported.")
+        print()
+        for cls in sorted(groups, key=lambda c: -len(groups[c])):
+            print("## %s (%d)" % (cls, len(groups[cls])))
+            print()
+            for e in groups[cls]:
+                print("- %s, %s: %s" % (e["at"][:10], e.get("title") or e.get("thread"), e.get("why") or ""))
+            print()
+    if new or nudges:
+        print("RESULT: %d notes and %d whip nudges to group" % (len(new), len(nudges)))
+    else:
+        print("RESULT: nothing to file (no new notes without a check, no new whip nudges)")
 
 
-def cmd_file(cfg, title, body_path, ids, dry):
+def cmd_file(cfg, title, body_path, ids, dry, whip=False):
     try:
         with open(body_path, encoding="utf-8") as f:
             body = f.read().rstrip("\n")
     except OSError as e:
         raise Failed("Can't read the card body: %s" % e, "body")
-    if not ids:
-        raise Failed("No note ids given", "no notes")
+    if not ids and not whip:
+        raise Failed("No note ids given and no --whip", "no notes")
+    nudges = whip_nudges(cfg, load_state(cfg).get("whip_until")) if whip else []
     notes = {n["id"]: n for n in all_notes(cfg)}
     missing = [i for i in ids if i not in notes]
     if missing:
@@ -183,7 +225,7 @@ def cmd_file(cfg, title, body_path, ids, dry):
     project = card.get("project")
     if dry:
         where = card["repo"] + (", project %s/%s" % (project["owner"], project["number"]) if project else "")
-        print("Would file %r in %s with %d notes:\n\n%s\n" % (title, where, len(ids), body))
+        print("Would file %r in %s with %d notes and %d whip nudges:\n\n%s\n" % (title, where, len(ids), len(nudges), body))
         print("RESULT: dry run")
         return
     url = gh("issue", "create", "--repo", card["repo"], "--title", title, "--body", body).strip()
@@ -196,6 +238,8 @@ def cmd_file(cfg, title, body_path, ids, dry):
     state = load_state(cfg)
     for i in ids:
         state["reported"][i] = {"card": url, "digest": digest(notes[i]["text"]), "date": datetime.date.today().isoformat()}
+    if nudges:
+        state["whip_until"] = nudges[-1]["at"]
     save_state(cfg, state)
     print("RESULT: filed %s" % url)
 
@@ -209,7 +253,8 @@ def main(argv=None):
     fl = sub.add_parser("file")
     fl.add_argument("--title", required=True)
     fl.add_argument("--body", required=True, help="a Markdown file with the card body")
-    fl.add_argument("--notes", required=True, help="comma-separated note ids the card reports")
+    fl.add_argument("--notes", default="", help="comma-separated note ids the card reports")
+    fl.add_argument("--whip", action="store_true", help="the card also reports the whip nudges list showed")
     fl.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     try:
@@ -217,7 +262,7 @@ def main(argv=None):
         if args.command == "list":
             cmd_list(cfg, args.all)
         else:
-            cmd_file(cfg, args.title, args.body, [i.strip() for i in args.notes.split(",") if i.strip()], args.dry_run)
+            cmd_file(cfg, args.title, args.body, [i.strip() for i in args.notes.split(",") if i.strip()], args.dry_run, args.whip)
     except Failed as e:
         print(str(e))
         print("RESULT: failed (%s)" % e.why)

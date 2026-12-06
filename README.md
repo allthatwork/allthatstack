@@ -21,8 +21,9 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | Writing the code (on trial) | `ponytail` | ponytail |
 | Writing | `avoid-ai-writing` | avoid-ai-writing |
 | Finding the corrections that still need a check | `correction-sweep` | this repo |
+| Sending agents that stopped for no reason back to work (T3 Code) | `whip` | this repo |
 
-The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
+The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep` and `whip` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
 
 ## What is left out, and why
 
@@ -92,9 +93,9 @@ Then run the tests: `python3 -m unittest discover -s tests`. They run the sync a
 
 ## The reply check
 
-`replycheck.py` is an end-of-turn hook that reads an agent's final reply, matches it against your rules and logs each hit. It is report-only: it never blocks the agent, never changes the reply and prints nothing, and a broken rule file only goes to its error log. Run it this way for a while, look at what it catches, and fix your rules before you think about anything stricter.
+`replycheck.py` is an end-of-turn hook that reads an agent's final reply, matches it against your rules and logs each hit. A rule can also send the agent back: give it a `send_back` message, and when the rule hits, the hook tells the harness not to stop yet and hands the agent that message ("You ended by asking whether to do the next step. If the answer is plainly yes, do it now…"). It sends back once per turn at most: never on a turn a send-back started (Claude Code's and Codex's `stop_hook_active`, agy's `continuationActive`, and a `[replycheck]` marker on the message itself). Rules without `send_back` only log. It never changes the reply, and a broken rule file only goes to its error log, letting the agent stop. Start with logging only, look at what each rule catches, and add `send_back` to the rules that are right.
 
-Your rules live in `~/.config/allthatstack/replycheck.json`, outside this repo. [`replycheck.example.json`](replycheck.example.json) is a starting point with four rules: a reply that ends by asking whether to do an obvious next step, one that hands the user a command or a step to do, one that runs long, and one that lists work as still open or queued. A rule has a `name` and either `patterns` (regular expressions, case-insensitive, matched line by line outside code blocks, optionally only in the `last_lines`) or `max_words`, with an optional `short_prompt` limit for replies to short questions. `skip_prompts` leaves out replies to prompts that match, for prompts written by another agent rather than a person.
+Your rules live in `~/.config/allthatstack/replycheck.json`, outside this repo. [`replycheck.example.json`](replycheck.example.json) is a starting point with five rules: a reply that ends by asking whether to do an obvious next step, one that asks a question it already has the answer to, one that hands the user a command or a step to do, one that runs long, and one that lists work as still open or queued. All but the long-reply rule send the agent back. A rule has a `name`, an optional `send_back` message, and either `patterns` (regular expressions, case-insensitive, matched line by line outside code blocks, optionally only in the `last_lines`) or `max_words`, with an optional `short_prompt` limit for replies to short questions. `skip_prompts` leaves out replies to prompts that match, for prompts written by another agent rather than a person.
 
 ```sh
 mkdir -p ~/.config/allthatstack
@@ -103,20 +104,26 @@ cp ~/.agents/sources/allthatstack/replycheck.example.json ~/.config/allthatstack
 ~/.agents/sources/allthatstack/replycheck.py report                                # hits per rule, last 7 days
 ```
 
-Hits go to `~/.local/state/allthatstack/replycheck.log`, one JSON line each: time, harness, session, folder, rule and the matching line.
+Hits go to `~/.local/state/allthatstack/replycheck.log`, one JSON line each: time, harness, session, folder, rule, the matching line and whether the agent was sent back.
 
 Wiring it into each harness (the `|| true` keeps a missing clone from ever stopping a turn):
 
 - **Claude Code**: a `Stop` hook in `~/.claude/settings.json`: `/usr/bin/python3 "$HOME/.agents/sources/allthatstack/replycheck.py" hook --harness claude-code || true`. It reads `last_assistant_message` from the hook's input.
 - **Codex**: the same command with `--harness codex`, as a `[[hooks.Stop]]` entry in `~/.codex/config.toml` (or `hooks.json`). Codex skips a hook until it is trusted, so trust it once in Codex.
 - **agy** (Antigravity CLI): a group in `~/.gemini/config/hooks.json`: `{"replycheck": {"Stop": [{"command": "<the same command> --harness agy", "timeout": 10}]}}`. agy passes no reply, so the hook reads the last answer from `transcriptPath` and the prompt from `lastUserInput`.
-- **Pi**: no command hooks, but extensions. Link [`harness/pi-replycheck.ts`](harness/pi-replycheck.ts) into `~/.pi/agent/extensions/`. On `agent_settled` it sends the last reply and prompt to the same hook.
+- **Pi**: no command hooks, but extensions. Link [`harness/pi-replycheck.ts`](harness/pi-replycheck.ts) into `~/.pi/agent/extensions/`. On `agent_settled` it sends the last reply and prompt to the same hook, and sends the agent back with the hook's message when there is one.
+
+Each harness gets the send-back in its own form: `{"decision": "block", "reason": …}` for Claude Code and Codex (the reason becomes the agent's next prompt), `{"decision": "continue", "reason": …}` for agy (only when the turn ended normally), and a follow-up user message for Pi.
+
+## The whip (T3 Code)
+
+A send-back catches the replies a pattern can recognize, the moment the turn ends. Some stops need judgment: the agent quit partway through a plan, or is waiting on a job that has already finished, or ended on a question whose answer is in the thread. In [T3 Code](https://github.com/pingdotgg/t3code), the [`whip`](skills/whip/SKILL.md) skill covers those. A T3 schedule runs it every 15 minutes. Its script reads T3's local state database without writing to it, and lists the threads that finished a turn nobody has answered. The agent then judges each one, sends a short `[whip]` nudge where the stop had no good reason, and leaves real decisions alone. Each thread gets at most 3 nudges a day, and every verdict goes to `~/.local/state/allthatstack/whip.log`, where the correction sweep picks up the nudges. Without T3 there is nothing to sweep: the reply check's send-back is the whole loop.
 
 ## Corrections become checks: `Enforced by:` and the sweep
 
 When you correct an agent and it saves the correction as a note in [Hindsight](https://github.com/hindsightai/hindsight), the note ends with one line saying what enforces it: `Enforced by: <check, hook or script>`, or `Enforced by: nothing yet`. Put that rule in each harness's global instructions. The reply check above is one such check.
 
-The [`correction-sweep`](skills/correction-sweep/SKILL.md) skill closes the loop. Run on a schedule (we run it weekly), it lists the notes marked `nothing yet` that no earlier sweep reported, groups them into classes of the same mistake, and files one card with every class that happened at least twice and the check proposed for it. It files a card and changes nothing else.
+The [`correction-sweep`](skills/correction-sweep/SKILL.md) skill closes the loop. Run on a schedule (we run it weekly), it lists the notes marked `nothing yet` that no earlier sweep reported, plus the whip's new nudges, groups them into classes of the same mistake, and files one card with every class that happened at least twice and the check proposed for it. It files a card and changes nothing else.
 
 Its settings live in `~/.config/allthatstack/correction-sweep.json`, outside this repo: the Hindsight bank and the credentials file that holds `apiUrl` and `apiToken` (the Hindsight coding-agent plugin's `~/.hindsight/coding-agent.json` works as it is), the GitHub repo the card goes to, an optional project board with the single-select fields to set, and a footer line. `unmarked_kinds` also counts notes of those kinds with no `Enforced by:` line at all, for notes saved before you started the convention. Start from [`correction-sweep.example.json`](skills/correction-sweep/correction-sweep.example.json). Filing needs the GitHub CLI, signed in. What each run reported is kept in `~/.local/state/allthatstack/correction-sweep.json`.
 

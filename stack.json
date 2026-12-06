@@ -174,6 +174,12 @@
       "source": "self",
       "folder": "skills/correction-sweep",
       "job": "weekly: corrections in Hindsight with no check, filed as one card"
+    },
+    {
+      "name": "whip",
+      "source": "self",
+      "folder": "skills/whip",
+      "job": "every 15 minutes: T3 threads that stopped for no good reason get a nudge"
     }
   ]
 }

@@ -1,5 +1,7 @@
 {
-  "skip_prompts": ["^\\[T3 Code: the agent in T3 thread"],
+  "skip_prompts": [
+    "^\\[T3 Code: the agent in T3 thread"
+  ],
   "rules": [
     {
       "name": "asks-permission",
@@ -13,7 +15,20 @@
         "\\bif you('d| would)? like,? I (can|could|will)\\b",
         "\\b(say|reply) (the word|go|yes)\\b",
         "^\\W*(go|proceed|ok|okay)\\?\\W*$"
-      ]
+      ],
+      "send_back": "You ended by asking whether to do the next step. If it's work the user already asked for, or the answer is plainly yes, do it now and report when it's done. If it really is the user's call (taste, money, production, a public post they haven't approved, deleting their data, something that needs their hands), end with one line saying why."
+    },
+    {
+      "name": "asks-what-it-knows",
+      "why": "The reply asks the user a question it already has the answer to: its own preference, or a technical call that is the agent's.",
+      "last_lines": 12,
+      "patterns": [
+        "\\b(my (preference|pick|recommendation)|I'?d (lean|go with|pick|prefer))\\b[^\\n]*\\?",
+        "\\?[^\\n]*\\b(my (preference|pick|recommendation)|I'?d lean)\\b",
+        "^\\W*questions for you\\W*:?\\W*$",
+        "\\b(fine|ok|okay|good), or (do|would) you (prefer|want)\\b"
+      ],
+      "send_back": "You asked the user something you already have the answer to: your own preference, or a technical call that's yours to make. Decide it, say in one line what you chose, and carry on. Keep only the questions that are really the user's."
     },
     {
       "name": "hands-work-back",
@@ -25,13 +40,17 @@
         "\\b(yours|for you) to (do|run|clear|fill in|check|handle)\\b",
         "\\bon your (end|side)\\b",
         "\\bin your terminal\\b"
-      ]
+      ],
+      "send_back": "You handed the user a step. If you can do it yourself with the access you have, do it now. If it truly needs them (a password you can't get, their phone, something physical), say exactly what and why in one line."
     },
     {
       "name": "long-reply",
       "why": "The reply runs long: over 350 words, or over 120 words after a prompt of 30 words or fewer.",
       "max_words": 350,
-      "short_prompt": { "words": 30, "max_words": 120 }
+      "short_prompt": {
+        "words": 30,
+        "max_words": 120
+      }
     },
     {
       "name": "leaves-work-open",
@@ -40,7 +59,8 @@
         "^[#>*\\-\\s]*(still open|queued( next)?|next steps?|next up|left to do|what'?s left|remaining( work)?|open items|not done( yet)?|to ?do( next)?)\\s*\\**\\s*(:|$)",
         "\\b(still open|queued next|left for later|not started yet|haven't started)\\b",
         "\\b(in|for) a (later|future|separate|follow-up) (session|turn|pass)\\b"
-      ]
+      ],
+      "send_back": "You listed work as still open. If it's agreed work you can do, do it now and report when it's finished. Keep only what is truly waiting on someone else, and say on what."
     }
   ]
 }
