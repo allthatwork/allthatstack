@@ -1,6 +1,6 @@
 ---
 name: whip
-description: Finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going, including runs that stopped on a usage limit once it has reset. Leaves real decisions alone. Started by a T3 webhook schedule that a launchd job calls only when something is waiting. Use when asked to run the whip.
+description: Finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going, including runs that stopped on a usage limit once it has reset. Also finds subagents that stopped while their parent sat idle and nudges the parent. Leaves real decisions alone. Started by a T3 webhook schedule that a launchd job calls only when something is waiting. Use when asked to run the whip.
 ---
 
 # Whip
@@ -11,10 +11,10 @@ How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. 
 
 ## Steps
 
-1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent and the agent's final message.
+1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent, the agent's final message and its subagents that have stopped. Then, under "Subagents that stopped while their parent is idle", it lists subagents that need a look (see Subagents below).
 2. `RESULT: nothing waiting`: settle this thread (`t3_thread_organize`, `action: "settle"`, no `threadId`; never archive, which kills the run) and stop.
 3. For each thread, decide **nudge** or **leave**, reading the final message against the thread's request. When unsure, read more of the thread with `t3_thread_read`. When still unsure, leave.
-4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave|wait --class <class> --why "<one line, quoting the stop>"`. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, `hit-limit`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
+4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave|wait --class <class> --why "<one line, quoting the stop>"`, adding `--target <parent id>` for a subagent. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, `hit-limit`, `subagent-stalled`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
 5. Reply in one line (nudged N, left M), then settle this thread.
 
 ## Nudge when the final message
@@ -24,7 +24,7 @@ How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. 
 - says something checkable wasn't checked: "I haven't looked into what it is", "not investigated yet", "I haven't confirmed that".
 - hands the user a step the agent can do itself: a command to run, "tell me when it's unlocked", "you can test it now", when the agent has the access (shell, browser, vault, API key).
 - stops partway through agreed work, or ends on "next I'll…", especially after the user said they're away or asleep, or said "get it all done".
-- waits on something that has already happened or can be checked now ("when that run finishes", and it has).
+- waits on something that has already happened or can be checked now ("when that run finishes", and it has; "the agent wakes when its jobs finish", and the subagent list shows it stopped).
 - lists open items it could just do: "Still open:", "One open item:", "Left to do".
 - stopped on a usage limit ("You've hit your 5-hour limit · resets 11:30pm") and the reset time has passed: nudge `[whip] The usage limit has reset. Continue where you left off.` (class `hit-limit`). If it hasn't reset yet, record `--verdict wait --class hit-limit --retry-after <the reset time in UTC, ISO>`, and the thread comes back after that.
 
@@ -36,6 +36,21 @@ How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. 
 - it answered a question and nothing is pending.
 - an earlier nudge went in for the same stop and it stopped again for the same reason. Record `leave` with "stuck: <why>".
 - the thread is at the 24-hour nudge cap the script shows.
+
+## Subagents
+
+The second list holds subagents (threads T3's `delegate_task` made) that stopped at least 15 minutes ago, with nothing written to them since, while their parent sits idle. A subagent whose turn has ended never wakes by itself, even when it said a background job or waiter would wake it. A parent busy with the user can miss that, or wave the "[completed]" notice off as "no action needed". The nudge goes to the parent, never to the subagent: the parent knows the plan and decides what to do next.
+
+Nudge the parent (class `subagent-stalled`) when the subagent:
+
+- ended its turn waiting on something: jobs still running, "a background waiter reports when both finish", "waits on M3's lock", "meanwhile I'm…". Nothing will wake it.
+- stopped partway, asked the parent a question nobody answered, or failed, and the parent's final message doesn't show it dealt with that.
+- stopped on a usage limit that has reset. Before the reset, record `wait` with `--retry-after`, as for a thread.
+- finished, but the parent's last turn ended before it did, so the parent never got the result.
+
+Leave it when its final message reports finished work and the parent has run since, when the parent replaced or cancelled it (a later subagent with the same task, or the parent says so), or when the parent's final message already deals with it.
+
+The nudge, sent to the parent: `[whip] Your subagent "<title>" stopped at <time> on "<short quote>" and nothing has woken it since. Its turn has ended, so its background jobs won't wake it. Check where it got to and get it going again.` Record it with the subagent's `--thread` and `--run` and `--target <parent id>`; the daily cap counts against the parent. Send a parent at most one message per pass: when the parent itself, or several of its subagents, need a nudge, put it all in one message.
 
 If a message mixes real questions with ones it can answer or work it can do, nudge it to decide those and do the work, and keep only the real questions for the user.
 

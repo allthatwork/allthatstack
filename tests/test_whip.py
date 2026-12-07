@@ -39,10 +39,13 @@ class WhipTest(unittest.TestCase):
         self.n = 0
 
     def thread(self, tid, title, payload=None, status="completed", finished=30, last="assistant",
-               final="Built it. Want me to deploy it?", first_msg="user-message:1", parent=None):
+               final="Built it. Want me to deploy it?", first_msg="user-message:1", parent=None, source=None,
+               relation="subagent"):
         p = dict({"createdBy": "user", "projectId": "p1"}, **(payload or {}))
         if parent:
-            p["lineage"] = {"parentThreadId": parent, "relationshipToParent": "subagent"}
+            p["lineage"] = {"parentThreadId": parent, "relationshipToParent": relation}
+        if source:
+            p["creationSource"] = source
         self.db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?)",
                         (tid, title, None, None, json.dumps(p)))
         self.db.execute("insert into orchestration_v2_projection_runs values (?,?,?,?,?,?)",
@@ -118,6 +121,53 @@ class WhipTest(unittest.TestCase):
         self.run_whip("record", "--thread", "limited", "--run", "limited:run1", "--verdict", "wait",
                       "--class", "hit-limit", "--why", "reset passed", "--retry-after", ago(1))
         self.assertIn("## Limited", self.run_whip("candidates"))
+
+    def test_stalled_subagent_is_judged_through_its_parent(self):
+        self.thread("lead", "Lead", final="Answered the question about drafting.", finished=20)
+        self.thread("m4", "M4", payload={"createdBy": "agent"}, parent="lead", source="mcp", finished=25,
+                    final="Two jobs are running now. A background waiter reports when both finish.")
+        self.thread("native", "Native", payload={"createdBy": "agent"}, parent="lead", source="provider", finished=25)
+        self.thread("fresh-child", "Fresh child", payload={"createdBy": "agent"}, parent="lead", source="mcp", finished=5)
+        self.thread("busy-lead", "Busy lead", status="running")
+        self.thread("m5", "M5", payload={"createdBy": "agent"}, parent="busy-lead", source="mcp", finished=25)
+        self.thread("done-lead", "Settled lead", payload={"settledOverride": "settled", "settledAt": ago(10)})
+        self.thread("m6", "M6", payload={"createdBy": "agent"}, parent="done-lead", source="mcp", finished=25)
+        self.thread("m7", "M7", payload={"createdBy": "agent"}, parent="lead", source="mcp", finished=40)
+        self.message("m7", "user", "From the parent: carry on", 30)
+        self.db.commit()
+        out = self.run_whip("candidates")
+        threads, _, subs = out.partition("# Subagents that stopped while their parent is idle")
+        self.assertEqual([line[3:] for line in subs.splitlines() if line.startswith("## ")], ["M4"])
+        self.assertIn("parent: Lead, `lead`", subs)
+        self.assertIn("(after the subagent stopped)", subs)
+        self.assertIn("A background waiter reports when both finish.", subs)
+        self.assertIn("Answered the question about drafting.", subs)
+        self.assertIn("Its subagents that have stopped (none is running):", threads)
+        self.assertIn("- M4: completed", threads)
+        self.assertTrue(out.rstrip().endswith("RESULT: 1 thread and 1 subagent to judge"))
+        # The nudge goes to the parent: the subagent's run is skipped from now on, and the cap counts the parent.
+        self.run_whip("record", "--thread", "m4", "--run", "m4:run1", "--title", "M4", "--target", "lead",
+                      "--verdict", "nudge", "--class", "subagent-stalled", "--why", "waits on a waiter that never wakes it")
+        out = self.run_whip("candidates")
+        self.assertNotIn("# Subagents that stopped", out)
+        self.assertIn("whip nudges in the last 24 hours: 1", out.partition("## Lead")[2])
+        with open(os.path.join(self.home, ".local", "state", "allthatstack", "whip.log")) as f:
+            self.assertEqual(json.loads(f.readline())["target"], "lead")
+
+    def test_gate_counts_stalled_subagents(self):
+        calls = self.webhook()
+        self.thread("lead", "Lead", finished=20)
+        self.run_whip("record", "--thread", "lead", "--run", "lead:run1", "--verdict", "leave", "--why", "answered")
+        self.assertIn("nothing waiting", self.run_whip("gate"))
+        self.thread("m4", "M4", payload={"createdBy": "agent"}, parent="lead", source="mcp", finished=25)
+        self.assertIn("1 waiting, started a whip run", self.run_whip("gate"))
+        self.assertEqual(calls, [{"source": "whip-gate", "waiting": 1}])
+
+    def test_a_fork_is_judged_like_any_user_thread(self):
+        self.thread("orig", "Original")
+        self.run_whip("record", "--thread", "orig", "--run", "orig:run1", "--verdict", "leave", "--why", "done")
+        self.thread("fork", "Forked", parent="orig", relation="fork")
+        self.assertIn("## Forked", self.run_whip("candidates"))
 
     def webhook(self, write_config=True):
         calls = []

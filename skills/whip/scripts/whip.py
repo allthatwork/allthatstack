@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """whip: the deterministic half of the whip loop (see ../SKILL.md).
 
-    whip.py candidates [--min-age MIN] [--max-age HOURS]
+    whip.py candidates [--min-age MIN] [--subagent-min-age MIN] [--max-age HOURS]
         T3 threads that finished a turn and are now waiting on the user: started by the user or a
         schedule (not by another agent, which reads its own children), not archived, not settled,
         not snoozed, the latest run completed (or failed on a usage limit) between MIN minutes and
-        HOURS hours ago, and no user message after it. Prints each with the user's last message and
-        the agent's final message, as Markdown, and ends with RESULT: ...
+        HOURS hours ago, and no user message after it. Prints each with the user's last message, the
+        agent's final message and its subagents that have stopped, as Markdown.
+        Then the subagents that stopped and nobody has picked up: threads T3's delegate_task made,
+        idle for at least --subagent-min-age minutes (default 15) with nothing written to them
+        since, whose parent is idle too (no run going, not settled, snoozed or archived). A
+        subagent whose turn has ended never wakes by itself, even when it said a background job
+        would wake it, and a parent busy with the user can miss that it stopped. Prints each with
+        its task, its final message and its parent's final message. Ends with RESULT: ...
     whip.py record --thread ID --run ID --title TITLE --verdict nudge|leave|wait --class CLASS
-                   --why TEXT [--retry-after ISO]
+                   --why TEXT [--retry-after ISO] [--target ID]
         Record what the loop decided for that run, so the next pass skips it (a wait comes back
-        after --retry-after, for a usage limit that hasn't reset yet). Every verdict is logged to
+        after --retry-after, for a usage limit that hasn't reset yet). For a subagent, --thread and
+        --run are the subagent's and --target is the parent the nudge went to; the daily nudge cap
+        counts against the target. Every verdict is logged to
         ~/.local/state/allthatstack/whip.log (one JSON line). The correction sweep reads the nudges
         from it each week and turns stops that repeat into checks.
     whip.py gate
@@ -51,7 +59,12 @@ LOG = "~/.local/state/allthatstack/whip.log"
 MAX_NUDGES_PER_DAY = 3
 # Why an agent stopped. A nudge names the class it fits; "other" when none does.
 CLASSES = ("asks-obvious-yes", "asks-what-it-knows", "didnt-check", "hands-work-back", "stopped-partway",
-           "waits-on-done", "leaves-work-open", "hit-limit", "other")
+           "waits-on-done", "leaves-work-open", "hit-limit", "subagent-stalled", "other")
+# The creationSource of a thread T3's delegate_task made. Native subagents ("provider") run inside
+# their parent's turn and report in it, so the parent's own final message already covers them.
+DELEGATED = "mcp"
+LATEST = """with latest as (
+          select thread_id, max(ordinal) as ordinal from orchestration_v2_projection_runs group by thread_id)"""
 
 
 def now():
@@ -87,13 +100,56 @@ def connect():
     return sqlite3.connect("file:%s?mode=ro" % path, uri=True)
 
 
-def candidates(min_age, max_age_h, own_title):
+def settled_or_snoozed(p, t):
+    settled = p.get("settledOverride") == "settled" and not (p.get("unsettledAt") or "") > (p.get("settledAt") or "")
+    return settled or (p.get("snoozedUntil") or "") > iso(t)
+
+
+def judged(state, run_id, t):
+    """True when an earlier pass recorded this run (a wait counts only until its retry time)."""
+    seen = state["runs"].get(run_id)
+    return bool(seen) and not (seen.get("verdict") == "wait" and (seen.get("retry_after") or "") <= iso(t))
+
+
+def busy_children(db, thread_id):
+    return db.execute("""select count(*) from orchestration_v2_projection_threads c
+        join orchestration_v2_projection_runs cr on cr.thread_id = c.thread_id
+        where json_extract(c.payload_json, '$.lineage.parentThreadId') = ?
+          and cr.status in %s""" % ACTIVE, (thread_id,)).fetchone()[0]
+
+
+def messages(db, thread_id, limit=40):
+    return [(role, at, json.loads(payload)) for role, at, payload in db.execute(
+        """select role, created_at, payload_json from orchestration_v2_projection_messages
+        where thread_id = ? and streaming = 0 order by created_at desc limit ?""", (thread_id, limit))]
+
+
+def nudges_24h(state, thread_id, t):
+    return len([x for x in state["nudges"].get(thread_id, []) if x > iso(t - datetime.timedelta(hours=24))])
+
+
+def subagents_of(db, thread_id, since):
+    """The thread's delegated subagents with no run going that stopped since `since`, newest first."""
+    out = []
+    for cid, title, status, completed_at in db.execute(LATEST + """
+        select c.thread_id, c.title, r.status, r.completed_at from orchestration_v2_projection_threads c
+        join latest l on l.thread_id = c.thread_id
+        join orchestration_v2_projection_runs r on r.thread_id = l.thread_id and r.ordinal = l.ordinal
+        where json_extract(c.payload_json, '$.lineage.parentThreadId') = ?
+          and json_extract(c.payload_json, '$.creationSource') = ? and c.deleted_at is null
+          and r.completed_at >= ? order by r.completed_at desc limit 8""", (thread_id, DELEGATED, since)).fetchall():
+        last = next((m for m in messages(db, cid, 5) if m[0] == "assistant"), None)
+        out.append({"thread": cid, "title": title, "status": status, "completed": completed_at,
+                    "final": (last[2].get("text") or "") if last else ""})
+    return out
+
+
+def candidates(min_age, max_age_h, own_title, sub_min_age=15):
+    """(threads waiting on the user, subagents that stopped while their parent is idle)."""
     db = connect()
     t = now()
     newest, oldest = iso(t - datetime.timedelta(minutes=min_age)), iso(t - datetime.timedelta(hours=max_age_h))
-    rows = db.execute("""
-        with latest as (
-          select thread_id, max(ordinal) as ordinal from orchestration_v2_projection_runs group by thread_id)
+    rows = db.execute(LATEST + """
         select th.thread_id, th.title, th.payload_json, r.run_id, r.status, r.completed_at
         from latest l
         join orchestration_v2_projection_runs r on r.thread_id = l.thread_id and r.ordinal = l.ordinal
@@ -105,46 +161,95 @@ def candidates(min_age, max_age_h, own_title):
     out = []
     for thread_id, title, payload, run_id, status, completed_at in rows:
         p = json.loads(payload)
-        seen = state["runs"].get(run_id)
-        if title == own_title or (seen and not (seen.get("verdict") == "wait" and (seen.get("retry_after") or "") <= iso(t))):
+        if title == own_title or judged(state, run_id, t) or settled_or_snoozed(p, t):
             continue
-        settled = p.get("settledOverride") == "settled" and not (p.get("unsettledAt") or "") > (p.get("settledAt") or "")
-        snoozed = (p.get("snoozedUntil") or "") > iso(t)
         lineage = p.get("lineage") or {}
-        child = lineage.get("relationshipToParent") or lineage.get("sideChat") or lineage.get("workflowStep") or isinstance(p.get("delegatedFrom"), dict)
-        if settled or snoozed or child:
-            continue
+        relation = lineage.get("relationshipToParent")
+        if (relation and relation != "fork") or lineage.get("sideChat") or lineage.get("workflowStep") \
+                or isinstance(p.get("delegatedFrom"), dict):
+            continue  # a subagent (judged below, through its parent), a side chat or a workflow step
         first = db.execute("select payload_json from orchestration_v2_projection_runs where thread_id = ? and ordinal = 1",
                            (thread_id,)).fetchone()
         first_msg = (json.loads(first[0]).get("userMessageId") or "") if first else ""
         started_by = "schedule" if first_msg.startswith("scheduled-task-message:") else (
             "user" if p.get("createdBy") == "user" else "agent")
         if started_by == "agent":
-            continue  # launched by another agent's thread (a nightly card, a delegate): that agent reads it
-        busy = db.execute("""select count(*) from orchestration_v2_projection_threads c
-            join orchestration_v2_projection_runs cr on cr.thread_id = c.thread_id
-            where json_extract(c.payload_json, '$.lineage.parentThreadId') = ?
-              and cr.status in %s""" % ACTIVE, (thread_id,)).fetchone()[0]
-        if busy:
+            continue  # launched by another agent's thread (a nightly card): that agent reads it
+        if busy_children(db, thread_id):
             continue  # its own subagents are still running, and their results wake it
-        msgs = db.execute("""select role, created_at, payload_json from orchestration_v2_projection_messages
-            where thread_id = ? and streaming = 0 order by created_at desc limit 40""", (thread_id,)).fetchall()
+        msgs = messages(db, thread_id)
         if not msgs or msgs[0][0] != "assistant":
             continue  # the user (or an agent) already wrote after the agent's last message
-        final = json.loads(msgs[0][2]).get("text") or ""
+        final = msgs[0][2].get("text") or ""
         limit = bool(LIMIT.match(final.strip()))
         if status == "failed" and not limit:
             continue  # a real failure needs a person, not a nudge
-        asked = next((json.loads(m[2]) for m in msgs if m[0] == "user"), {})
-        today = [x for x in state["nudges"].get(thread_id, []) if x > iso(t - datetime.timedelta(hours=24))]
+        asked = next((m[2] for m in msgs if m[0] == "user"), {})
         out.append({"thread": thread_id, "title": title, "run": run_id, "completed": completed_at,
-                    "project": p.get("projectId"), "started_by": started_by, "nudges_24h": len(today), "asked": asked.get("text") or "",
-                    "asked_by": asked.get("createdBy"), "final": final, "limit": limit})
+                    "project": p.get("projectId"), "started_by": started_by, "nudges_24h": nudges_24h(state, thread_id, t),
+                    "asked": asked.get("text") or "", "asked_by": asked.get("createdBy"), "final": final, "limit": limit,
+                    "subagents": subagents_of(db, thread_id, oldest)})
+    return out, stalled_subagents(db, state, t, oldest, iso(t - datetime.timedelta(minutes=sub_min_age)),
+                                  iso(t - datetime.timedelta(minutes=min_age)), own_title)
+
+
+def stalled_subagents(db, state, t, oldest, newest, parent_idle_since, own_title):
+    """Delegated subagents whose turn ended between oldest and newest, with nothing written to them
+    since and no run of their own going, whose parent is idle (its last turn ended before
+    parent_idle_since) and not settled, snoozed or archived. Their runs aren't judged yet."""
+    rows = db.execute(LATEST + """
+        select c.thread_id, c.title, c.payload_json, r.run_id, r.status, r.completed_at
+        from latest l
+        join orchestration_v2_projection_runs r on r.thread_id = l.thread_id and r.ordinal = l.ordinal
+        join orchestration_v2_projection_threads c on c.thread_id = l.thread_id
+        where c.archived_at is null and c.deleted_at is null
+          and json_extract(c.payload_json, '$.creationSource') = ?
+          and json_extract(c.payload_json, '$.lineage.parentThreadId') is not null
+          and r.status in ('completed', 'failed') and r.completed_at between ? and ?
+        order by r.completed_at desc""", (DELEGATED, oldest, newest)).fetchall()
+    out = []
+    for thread_id, title, payload, run_id, status, completed_at in rows:
+        if judged(state, run_id, t) or busy_children(db, thread_id):
+            continue
+        parent_id = json.loads(payload)["lineage"]["parentThreadId"]
+        parent = db.execute("""select th.title, th.payload_json, r.status, r.completed_at
+            from orchestration_v2_projection_threads th
+            join orchestration_v2_projection_runs r on r.thread_id = th.thread_id
+            where th.thread_id = ? and th.archived_at is null and th.deleted_at is null
+            order by r.ordinal desc limit 1""", (parent_id,)).fetchone()
+        if not parent:
+            continue  # archived, deleted, or never ran
+        parent_title, parent_payload, parent_status, parent_done = parent
+        if parent_title == own_title or settled_or_snoozed(json.loads(parent_payload), t):
+            continue
+        if parent_status not in ("completed", "failed") or (parent_done or "") > parent_idle_since:
+            continue  # the parent is working (or just stopped): it may be dealing with this right now
+        msgs = messages(db, thread_id)
+        if not msgs or msgs[0][0] != "assistant":
+            continue  # the parent (or someone) already wrote to it after it stopped
+        parent_msgs = messages(db, parent_id)
+        if not parent_msgs or parent_msgs[0][0] != "assistant":
+            continue  # someone wrote to the parent and it hasn't answered yet
+        final = msgs[0][2].get("text") or ""
+        asked = next((m[2] for m in msgs if m[0] == "user"), {})
+        out.append({"thread": thread_id, "title": title, "run": run_id, "completed": completed_at, "status": status,
+                    "limit": bool(LIMIT.match(final.strip())), "asked": asked.get("text") or "", "final": final,
+                    "parent": parent_id, "parent_title": parent_title, "parent_done": parent_done,
+                    "parent_final": parent_msgs[0][2].get("text") or "",
+                    "nudges_24h": nudges_24h(state, parent_id, t)})
     return out
 
 
+def plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def cap_note(n):
+    return "%d%s" % (n, " (at the cap: leave it)" if n >= MAX_NUDGES_PER_DAY else "")
+
+
 def cmd_candidates(args):
-    found = candidates(args.min_age, args.max_age, args.own_title)
+    found, subs = candidates(args.min_age, args.max_age, args.own_title, args.subagent_min_age)
     for c in found:
         print("## %s" % c["title"])
         print()
@@ -152,17 +257,55 @@ def cmd_candidates(args):
         print("- run: `%s`, finished %s, thread started by %s" % (c["run"], c["completed"], c["started_by"]))
         if c["limit"]:
             print("- **stopped on a usage limit** (see the final message for when it resets)")
-        print("- whip nudges in the last 24 hours: %d%s" % (c["nudges_24h"], " (at the cap: leave it)" if c["nudges_24h"] >= MAX_NUDGES_PER_DAY else ""))
+        print("- whip nudges in the last 24 hours: %s" % cap_note(c["nudges_24h"]))
         print()
         print("Last message to the agent (%s):" % (c["asked_by"] or "unknown"))
         print()
-        print("```text\n%s\n```" % c["asked"][-1500:].strip())
+        print("````text\n%s\n````" % c["asked"][-1500:].strip())
         print()
         print("The agent's final message:")
         print()
-        print("```text\n%s\n```" % c["final"][-3000:].strip())
+        print("````text\n%s\n````" % c["final"][-3000:].strip())
         print()
-    print("RESULT: %d threads to judge" % len(found) if found else "RESULT: nothing waiting")
+        if c["subagents"]:
+            print("Its subagents that have stopped (none is running):")
+            print()
+            for sub in c["subagents"]:
+                print("- %s: %s %s, `%s`: %s" % (sub["title"], sub["status"], sub["completed"], sub["thread"],
+                                                 " ".join(sub["final"].split())[:300]))
+            print()
+    if subs:
+        print("# Subagents that stopped while their parent is idle")
+        print()
+        for c in subs:
+            print("## %s" % c["title"])
+            print()
+            print("- subagent thread: `%s`" % c["thread"])
+            print("- run: `%s`, %s %s%s" % (c["run"], c["status"], c["completed"],
+                                             ", **stopped on a usage limit**" if c["limit"] else ""))
+            print("- parent: %s, `%s`, last turn ended %s (%s the subagent stopped)" % (
+                c["parent_title"], c["parent"], c["parent_done"],
+                "after" if (c["parent_done"] or "") > c["completed"] else "before"))
+            print("- whip nudges to the parent in the last 24 hours: %s" % cap_note(c["nudges_24h"]))
+            print()
+            print("Last message to the subagent:")
+            print()
+            print("````text\n%s\n````" % c["asked"][-1500:].strip())
+            print()
+            print("The subagent's final message:")
+            print()
+            print("````text\n%s\n````" % c["final"][-2000:].strip())
+            print()
+            print("The parent's final message:")
+            print()
+            print("````text\n%s\n````" % c["parent_final"][-1500:].strip())
+            print()
+    if not found and not subs:
+        print("RESULT: nothing waiting")
+    elif subs:
+        print("RESULT: %s and %s to judge" % (plural(len(found), "thread"), plural(len(subs), "subagent")))
+    else:
+        print("RESULT: %s to judge" % plural(len(found), "thread"))
 
 
 def cmd_record(args):
@@ -172,7 +315,7 @@ def cmd_record(args):
     if args.retry_after:
         state["runs"][args.run]["retry_after"] = args.retry_after
     if args.verdict == "nudge":
-        state["nudges"].setdefault(args.thread, []).append(stamp)
+        state["nudges"].setdefault(args.target or args.thread, []).append(stamp)
     # Keep the state small: forget runs and nudges older than a week.
     week = iso(now() - datetime.timedelta(days=7))
     state["runs"] = {k: v for k, v in state["runs"].items() if v["at"] > week}
@@ -180,8 +323,11 @@ def cmd_record(args):
     save_state(state)
     path = os.path.expanduser(LOG)
     with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": stamp, "thread": args.thread, "title": args.title, "run": args.run,
-                            "verdict": args.verdict, "class": args.cls, "why": args.why}) + "\n")
+        entry = {"at": stamp, "thread": args.thread, "title": args.title, "run": args.run,
+                 "verdict": args.verdict, "class": args.cls, "why": args.why}
+        if args.target and args.target != args.thread:
+            entry["target"] = args.target
+        f.write(json.dumps(entry) + "\n")
     print("RESULT: recorded %s" % args.verdict)
 
 
@@ -207,7 +353,8 @@ def local_webhook(own_title):
 
 def cmd_gate(args):
     stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    found = candidates(args.min_age, args.max_age, args.own_title)
+    found, subs = candidates(args.min_age, args.max_age, args.own_title, args.subagent_min_age)
+    found = found + subs
     if not found:
         print("%s nothing waiting" % stamp)
         return 0
@@ -283,6 +430,8 @@ def main(argv=None):
     for name in ("candidates", "gate"):
         c = sub.add_parser(name)
         c.add_argument("--min-age", type=int, default=3, help="minutes since the turn ended (default 3)")
+        c.add_argument("--subagent-min-age", type=int, default=15,
+                       help="minutes a delegated subagent has been idle before it's judged (default 15)")
         c.add_argument("--max-age", type=int, default=24, help="hours to look back (default 24)")
         c.add_argument("--own-title", default="Whip", help="the loop's own thread title, never judged")
         if name == "gate":
@@ -299,6 +448,7 @@ def main(argv=None):
                    help="why the agent stopped (for a nudge); none for a leave")
     r.add_argument("--why", required=True)
     r.add_argument("--retry-after", help="for wait: an ISO time (UTC) after which the run is judged again")
+    r.add_argument("--target", help="the thread the nudge went to, when it isn't --thread (a subagent's parent)")
     args = ap.parse_args(argv)
     if args.command == "candidates":
         return cmd_candidates(args)
