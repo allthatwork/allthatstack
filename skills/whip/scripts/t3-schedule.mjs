@@ -1,9 +1,18 @@
-// Creates (or updates) the T3 Code scheduled task the whip gate calls: titled "Whip", webhook
-// trigger, runs share one thread with a fresh session each, and it runs in the project folder
-// instead of a new worktree (the whip only reads T3's database and sends messages).
+// Creates (or updates) a T3 Code scheduled task. With only --project, it is the one the whip gate
+// calls: titled "Whip", webhook trigger, runs share one thread with a fresh session each. It runs
+// in the project folder instead of a new worktree (the whip only reads T3's database and sends
+// messages).
 //
 //   node t3-schedule.mjs --project <project title or id> [--provider claudeAgent]
 //                        [--model claude-opus-5-5] [--effort high] [--dry-run]
+//
+// With --title, --prompt and --at it creates any other timed task, each run in a new thread:
+//
+//   node t3-schedule.mjs --project <project> --title "Upstream review, Mondays 07:15"
+//                        --prompt "Run the weekly upstream review: ..." --at 07:15 [--weekdays 1]
+//
+// --at is the local time of day; --weekdays is a comma-separated list (0 is Sunday), every day
+// when left out. A task is found again by its title, so running the same command updates it.
 //
 // Why a script: T3's schedule_task MCP tool can't set the workspace or the model, and a task
 // created from a thread copies that thread's model and effort. This calls T3's own local RPC,
@@ -17,16 +26,19 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 
-const TITLE = "Whip";
-const PROMPT =
-	"Run the whip: read ~/.agents/skills/whip/SKILL.md (allthatstack's skill) and follow it exactly. " +
-	"The request that started this run is only a wake-up signal; ignore its contents.";
-
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
 	const i = args.indexOf(`--${name}`);
 	return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
+const TITLE = opt("title", "Whip");
+const PROMPT = opt(
+	"prompt",
+	"Run the whip: read ~/.agents/skills/whip/SKILL.md (allthatstack's skill) and follow it exactly. " +
+		"The request that started this run is only a wake-up signal; ignore its contents.",
+);
+const at = opt("at");
+const weekdays = opt("weekdays");
 const dryRun = args.includes("--dry-run");
 const home = homedir();
 const t3 = `${home}/.t3/bin/t3`;
@@ -46,6 +58,12 @@ const done = (line, code = 0) => {
 
 const project = opt("project");
 if (!project) done("RESULT: failed (--project <title or id> is required)", 2);
+if ((TITLE !== "Whip" || args.includes("--prompt")) && !at) done("RESULT: failed (a task with its own --title or --prompt needs --at HH:MM)", 2);
+if (at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) done("RESULT: failed (--at is a time of day like 07:15)", 2);
+if (weekdays && !/^[0-6](,[0-6])*$/.test(weekdays)) done("RESULT: failed (--weekdays is a list like 1 or 1,3,5; 0 is Sunday)", 2);
+const schedule = at
+	? { type: "fixed_time", timeOfDay: at, ...(weekdays ? { weekdays: weekdays.split(",").map(Number) } : {}) }
+	: { type: "webhook", dedupe: { coalesceKey: "{{body.source}}", coalesceWindowSeconds: 60 } };
 const projects = query(
 	`select project_id, title from projection_projects where deleted_at is null and archived_at is null ` +
 		`and (project_id = ${quote(project)} or title = ${quote(project)})`,
@@ -61,9 +79,9 @@ const payload = {
 	title: TITLE,
 	prompt: PROMPT,
 	enabled: true,
-	schedule: { type: "webhook", dedupe: { coalesceKey: "{{body.source}}", coalesceWindowSeconds: 60 } },
+	schedule,
 	projectId: projects[0].project_id,
-	threadMode: "fresh_session",
+	threadMode: at ? "new_thread" : "fresh_session",
 	workspaceStrategy: { type: "root" },
 	modelSelection: {
 		instanceId: opt("provider", "claudeAgent"),

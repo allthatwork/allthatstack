@@ -173,13 +173,35 @@
       "name": "correction-sweep",
       "source": "self",
       "folder": "skills/correction-sweep",
-      "job": "weekly: corrections in Hindsight with no check, filed as one card"
+      "job": "weekly: corrections in Hindsight with no check, filed as one card",
+      "related": [
+        {
+          "source": "pstack",
+          "folder": "pstack/skills/correct"
+        },
+        {
+          "source": "pstack",
+          "folder": "pstack/skills/reflect"
+        }
+      ]
     },
     {
       "name": "whip",
       "source": "self",
       "folder": "skills/whip",
-      "job": "T3 threads that stopped for no good reason get a nudge (launchd gate, no model when idle)"
+      "job": "T3 threads that stopped for no good reason get a nudge (launchd gate, no model when idle)",
+      "related": [
+        {
+          "source": "pstack",
+          "folder": "pstack/skills/principle-never-block-on-the-human"
+        }
+      ]
+    },
+    {
+      "name": "upstream-review",
+      "source": "self",
+      "folder": "skills/upstream-review",
+      "job": "weekly: what the upstream repos changed, filed as one card with the decisions to make"
     }
   ]
 }

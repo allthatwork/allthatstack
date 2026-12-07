@@ -1,0 +1,15 @@
+{
+  "about": "Settings for allthatstack's upstream review. Copy to ~/.config/allthatstack/upstream-review.json and fill in your own. card.project is optional: leave it out to file a plain issue.",
+  "card": {
+    "repo": "me/planning",
+    "project": {
+      "owner": "me",
+      "number": 1,
+      "id": "PVT_xxxxxxxxxxxxxxxx",
+      "fields": [
+        { "label": "Status: Next", "field": "PVTSSF_xxxxxxxxxxxxxxxxxxxxxxxx", "option": "0000000a" }
+      ]
+    },
+    "footer": "Filed by the weekly upstream review (allthatstack's upstream-review skill)."
+  }
+}

@@ -128,13 +128,18 @@ def load_stack(home, manifest, local):
             if not (isinstance(rw, dict) and isinstance(rw.get("find"), str) and rw["find"]
                     and isinstance(rw.get("replace"), str) and isinstance(rw.get("count", 1), int)):
                 raise ManifestError("%s: a rewrite needs find, replace and an optional count" % where)
+        related = skill.get("related", [])
+        if not isinstance(related, list) or not all(
+                isinstance(r, dict) and r.get("source") in sources and isinstance(r.get("folder"), str) and r["folder"]
+                for r in related):
+            raise ManifestError("%s: related must list {source, folder} with a known source" % where)
         if mode == "name-only" and src == dest:
             raise ManifestError("%s: a name-only skill needs a source outside ~/.agents/skills" % where)
         if rewrites and mode != "name-only":
             raise ManifestError("%s: only a name-only skill can have rewrites" % where)
         root = os.path.dirname(os.path.abspath(manifest)) if source == SELF else sources.get(source, {}).get("path")
         skills.append({"name": name, "mode": mode, "source": source, "folder": folder, "src": src, "root": root,
-                       "dest": dest, "rewrites": rewrites, "job": skill.get("job", "")})
+                       "dest": dest, "rewrites": rewrites, "job": skill.get("job", ""), "related": related})
     return sources, skills, hermes
 
 

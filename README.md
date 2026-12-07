@@ -22,8 +22,9 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | Writing | `avoid-ai-writing` | avoid-ai-writing |
 | Finding the corrections that still need a check | `correction-sweep` | this repo |
 | Sending agents that stopped for no reason back to work (T3 Code, started by a launchd job) | `whip` | this repo |
+| Reading what the upstream repos changed each week | `upstream-review` | this repo |
 
-The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep` and `whip` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
+The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep`, `whip` and `upstream-review` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
 
 ## What is left out, and why
 
@@ -139,6 +140,35 @@ Its settings live in `~/.config/allthatstack/correction-sweep.json`, outside thi
 ```sh
 cp ~/.agents/skills/correction-sweep/correction-sweep.example.json ~/.config/allthatstack/correction-sweep.json
 python3 ~/.agents/skills/correction-sweep/scripts/correction-sweep.py list
+```
+
+## Reading what upstream changed: the weekly review
+
+The sync pulls every upstream repo, so a change to a skill is live the same day and nobody has read it. That's fine for a fixed typo. It isn't for a skill that now does something else, a new script that runs on your machine, or a new skill you'd want and never hear about. And a skill of your own that grew from an upstream idea gets none of that upstream's later improvements: someone has to read the change and port it.
+
+The [`upstream-review`](skills/upstream-review/SKILL.md) skill reads them once a week. Its script fetches each clone (it never pulls or edits one) and lists what changed since the last review, only in the folders the manifest uses: the skills you link, with their commits and any scripts or config they touched; skills beside them that are new, removed or changed; and other changes in those folders. A source with no skills in the manifest, such as a plugin the sync pulls whole, is listed whole. The agent then reads the changes that matter and files one card: what changed in the skills you use, anything that looks unsafe, new skills worth taking, and the decisions to make, each with a recommendation. It files a card and changes nothing else.
+
+A skill of your own can name the upstream skills it covers the same ground as, and the review lists their changes too:
+
+```json
+{ "name": "correction-sweep", "source": "self", "folder": "skills/correction-sweep",
+  "related": [{ "source": "pstack", "folder": "pstack/skills/correct" }] }
+```
+
+A source can also list extra paths to watch beyond its skills' folders: `"watch": ["hooks"]`.
+
+Its settings, needed only to file the card, live in `~/.config/allthatstack/upstream-review.json`: the GitHub repo the card goes to, an optional project board with the fields to set, and a footer line. Start from [`upstream-review.example.json`](skills/upstream-review/upstream-review.example.json). What each review covered is kept in `~/.local/state/allthatstack/upstream-review.json`; a source's first review looks back 30 days.
+
+```sh
+cp ~/.agents/skills/upstream-review/upstream-review.example.json ~/.config/allthatstack/upstream-review.json
+python3 ~/.agents/skills/upstream-review/scripts/upstream-review.py list
+```
+
+In T3 Code, the same script that creates the whip's schedule creates a timed one, in the project folder and on the model you name:
+
+```sh
+node ~/.agents/skills/whip/scripts/t3-schedule.mjs --project <your T3 project> --title "Upstream review, Mondays 07:15" --at 07:15 --weekdays 1 \
+  --prompt "Run the weekly upstream review: read ~/.agents/skills/upstream-review/SKILL.md and follow it exactly."
 ```
 
 ## Credits
