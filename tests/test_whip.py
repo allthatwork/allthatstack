@@ -140,6 +140,7 @@ class WhipTest(unittest.TestCase):
         self.assertEqual([line[3:] for line in subs.splitlines() if line.startswith("## ")], ["M4"])
         self.assertIn("parent: Lead, `lead`", subs)
         self.assertIn("(after the subagent stopped)", subs)
+        self.assertIn("**its final message says work is still going**", subs)
         self.assertIn("A background waiter reports when both finish.", subs)
         self.assertIn("Answered the question about drafting.", subs)
         self.assertIn("Its subagents that have stopped (none is running):", threads)
@@ -161,6 +162,7 @@ class WhipTest(unittest.TestCase):
         self.assertIn("nothing waiting", self.run_whip("gate"))
         self.thread("m4", "M4", payload={"createdBy": "agent"}, parent="lead", source="mcp", finished=25)
         self.assertIn("1 waiting, started a whip run", self.run_whip("gate"))
+        self.assertNotIn("still going", self.run_whip("candidates"))
         self.assertEqual(calls, [{"source": "whip-gate", "waiting": 1}])
 
     def test_a_fork_is_judged_like_any_user_thread(self):

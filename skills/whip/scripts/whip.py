@@ -60,6 +60,12 @@ MAX_NUDGES_PER_DAY = 3
 # Why an agent stopped. A nudge names the class it fits; "other" when none does.
 CLASSES = ("asks-obvious-yes", "asks-what-it-knows", "didnt-check", "hands-work-back", "stopped-partway",
            "waits-on-done", "leaves-work-open", "hit-limit", "subagent-stalled", "other")
+# A subagent's final message that says work is still going ("A background waiter reports when both
+# finish"). Its turn has ended, so nothing will wake it: the script flags these for a closer look.
+STILL_GOING = re.compile(r"\b(in the background|background (job|task|waiter|run)s?|waiter|meanwhile|still running|"
+                         r"(is|are) (now )?running|when (it|they|both|that|this|the \w+) (finish|finishes|complete|completes|lands?)|"
+                         r"reports? (back )?when|wakes? (me |it )?(up )?when|waiting (on|for))\b", re.IGNORECASE)
+
 # The creationSource of a thread T3's delegate_task made. Native subagents ("provider") run inside
 # their parent's turn and report in it, so the parent's own final message already covers them.
 DELEGATED = "mcp"
@@ -233,7 +239,8 @@ def stalled_subagents(db, state, t, oldest, newest, parent_idle_since, own_title
         final = msgs[0][2].get("text") or ""
         asked = next((m[2] for m in msgs if m[0] == "user"), {})
         out.append({"thread": thread_id, "title": title, "run": run_id, "completed": completed_at, "status": status,
-                    "limit": bool(LIMIT.match(final.strip())), "asked": asked.get("text") or "", "final": final,
+                    "limit": bool(LIMIT.match(final.strip())), "still_going": bool(STILL_GOING.search(final)),
+                    "asked": asked.get("text") or "", "final": final,
                     "parent": parent_id, "parent_title": parent_title, "parent_done": parent_done,
                     "parent_final": parent_msgs[0][2].get("text") or "",
                     "nudges_24h": nudges_24h(state, parent_id, t)})
@@ -286,6 +293,8 @@ def cmd_candidates(args):
             print("- parent: %s, `%s`, last turn ended %s (%s the subagent stopped)" % (
                 c["parent_title"], c["parent"], c["parent_done"],
                 "after" if (c["parent_done"] or "") > c["completed"] else "before"))
+            if c["still_going"]:
+                print("- **its final message says work is still going**, but its turn has ended and nothing will wake it")
             print("- whip nudges to the parent in the last 24 hours: %s" % cap_note(c["nudges_24h"]))
             print()
             print("Last message to the subagent:")

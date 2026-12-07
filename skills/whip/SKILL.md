@@ -48,6 +48,8 @@ Nudge the parent (class `subagent-stalled`) when the subagent:
 - stopped on a usage limit that has reset. Before the reset, record `wait` with `--retry-after`, as for a thread.
 - finished, but the parent's last turn ended before it did, so the parent never got the result.
 
+The script flags a subagent whose final message says work is still going; those are almost always a nudge. Judge every subagent on its own final message and give each its own `--why` quoting it: one shared reason for a batch of leaves means they weren't read.
+
 Leave it when its final message reports finished work and the parent has run since, when the parent replaced or cancelled it (a later subagent with the same task, or the parent says so), or when the parent's final message already deals with it.
 
 The nudge, sent to the parent: `[whip] Your subagent "<title>" stopped at <time> on "<short quote>" and nothing has woken it since. Its turn has ended, so its background jobs won't wake it. Check where it got to and get it going again.` Record it with the subagent's `--thread` and `--run` and `--target <parent id>`; the daily cap counts against the parent. Send a parent at most one message per pass: when the parent itself, or several of its subagents, need a nudge, put it all in one message.
