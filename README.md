@@ -126,7 +126,7 @@ T3's scheduled tasks always start an agent, so a plain 15-minute schedule would 
 
 There's nothing to copy: T3 serves every webhook schedule locally at `<its origin>/api/hooks/<task id>/<token>`, and the gate finds the origin in `~/.t3/userdata/server-runtime.json` and the schedule's id and token in T3's database, without printing the token. To use another URL (say, T3 Connect's), put `{"webhook_url": "..."}` in `~/.config/allthatstack/whip.json`.
 
-Each Mac's job sees only that Mac's threads, since each T3 keeps its own database.
+Each Mac's job sees only that Mac's threads, since each T3 keeps its own database. To have one machine's correction sweep read every Mac's whip log, list them in its settings as `"whip_logs": ["~/.local/state/allthatstack/whip.log", "ssh:<other-mac>:~/.local/state/allthatstack/whip.log"]`.
 
 ## Corrections become checks: `Enforced by:` and the sweep
 

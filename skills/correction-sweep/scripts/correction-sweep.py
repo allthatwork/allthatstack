@@ -11,8 +11,9 @@
                                          nudges listed), so the next sweep skips them
 
 `list` also shows the nudges the whip loop logged since the last card that reported them (its
-log is ~/.local/state/allthatstack/whip.log, or "whip_log" in the settings), grouped by why the
-agent stopped: each nudge is a stop the user would otherwise have had to answer by hand.
+log is ~/.local/state/allthatstack/whip.log; "whip_logs" in the settings lists several, and an
+entry "ssh:<host>:<path>" reads another machine's log), grouped by why the agent stopped: each
+nudge is a stop the user would otherwise have had to answer by hand.
 
 Settings come from ~/.config/allthatstack/correction-sweep.json (see correction-sweep.example.json
 beside this folder's SKILL.md). The Hindsight API key is read from the credentials file the settings
@@ -132,20 +133,37 @@ def save_state(cfg, state):
     os.replace(target + ".tmp", target)
 
 
-def whip_nudges(cfg, since):
-    """The whip's nudges logged after since (an ISO time), oldest first."""
-    out = []
+def read_log(source):
+    """A whip log's lines. source is a local path, or "ssh:<host>:<path>" for another machine's log
+    (read with `ssh <host> cat <path>`; a host that can't be reached is skipped)."""
+    if source.startswith("ssh:"):
+        host, remote = source[4:].split(":", 1)
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "cat " + remote],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return r.stdout.splitlines() if r.returncode == 0 else []
     try:
-        with open(path(cfg.get("whip_log") or WHIP_LOG), encoding="utf-8") as f:
-            for line in f:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("verdict") == "nudge" and (entry.get("at") or "") > (since or ""):
-                    out.append(entry)
+        with open(path(source), encoding="utf-8") as f:
+            return f.read().splitlines()
     except OSError:
-        pass
+        return []
+
+
+def whip_nudges(cfg, since):
+    """The whip's nudges logged after since (an ISO time), oldest first, from every log in
+    "whip_logs" (default: this machine's)."""
+    sources = cfg.get("whip_logs") or [cfg.get("whip_log") or WHIP_LOG]
+    out = []
+    for source in sources:
+        for line in read_log(source):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("verdict") == "nudge" and (entry.get("at") or "") > (since or ""):
+                out.append(entry)
     return sorted(out, key=lambda e: e["at"])
 
 

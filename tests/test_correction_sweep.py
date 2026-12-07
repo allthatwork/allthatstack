@@ -195,6 +195,19 @@ class SweepTest(unittest.TestCase):
                               "class": "didnt-check", "why": "said it hadn't looked into it"}])
         self.assertIn("## didnt-check (1)", self.run_script("list")[1])
 
+    def test_whip_logs_from_several_places(self):
+        other = os.path.join(self.tmp, "other-whip.log")
+        with open(other, "w") as f:
+            f.write(json.dumps({"at": "2026-12-06T22:00:00.000Z", "thread": "a1", "title": "On the other Mac",
+                                "verdict": "nudge", "class": "didnt-check", "why": "never checked"}) + "\n")
+        self.write_whip_log([{"at": "2026-12-06T21:00:00.000Z", "thread": "t1", "title": "Here", "verdict": "nudge",
+                              "class": "didnt-check", "why": "said it hadn't looked"}])
+        self.cfg["whip_logs"] = ["~/.local/state/allthatstack/whip.log", other, "ssh:no-such-host.invalid:~/whip.log"]
+        self.write_cfg()
+        out = self.run_script("list")[1]
+        self.assertIn("## didnt-check (2)", out)
+        self.assertIn("On the other Mac", out)
+
     def test_file_needs_notes_or_whip(self):
         code, out, _ = self.run_script("file", "--title", "T", "--body", self.body)
         self.assertEqual(code, 1)
