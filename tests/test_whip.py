@@ -190,6 +190,12 @@ class WhipTest(unittest.TestCase):
         self.assertIn("<integer>900</integer>", text)
         self.assertIn("<string>gate</string>", text)
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_schedule_script_parses(self):
+        script = os.path.join(os.path.dirname(SCRIPT), "t3-schedule.mjs")
+        r = subprocess.run(["node", "--check", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_missing_database_fails_cleanly(self):
         shutil.rmtree(os.path.join(self.home, ".t3"))
         r = subprocess.run([sys.executable, SCRIPT, "candidates"], env=dict(os.environ, HOME=self.home),
