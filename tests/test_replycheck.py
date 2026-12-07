@@ -142,6 +142,12 @@ class ReplyCheckTest(unittest.TestCase):
         self.assertTrue(out["reason"].startswith("[replycheck] You asked the user something you already have the answer to"))
         self.assertEqual({hit["rule"] for hit in self.read("replycheck.log")}, {"asks-what-it-knows"})
 
+    def test_example_sends_back_a_ui_step_handed_to_the_user(self):
+        reply = ("Everything is installed except one schedule that only you can create.\n\n"
+                 "**To finish the Air, in T3 there:** add a scheduled task titled \"Whip\" in the allthatwork project.")
+        out = self.hook_out({"last_assistant_message": reply, "prompt": "Set it up on both Macs."}, config=EXAMPLE)
+        self.assertTrue(out["reason"].startswith("[replycheck] You handed the user a step."))
+
     def test_rules_without_send_back_only_log(self):
         self.assertIsNone(self.hook_out({"last_assistant_message": "Still open:\n- the export test"}))
         self.assertEqual([hit["rule"] for hit in self.read("replycheck.log")], ["leaves-work-open"])

@@ -39,7 +39,11 @@
         "\\bthe (simplest|easiest|quickest) (fix|way|option) is (for you )?to\\b",
         "\\b(yours|for you) to (do|run|clear|fill in|check|handle)\\b",
         "\\bon your (end|side)\\b",
-        "\\bin your terminal\\b"
+        "\\bin your terminal\\b",
+        "\\bonly you can (do|create|add|set|run|open|approve|change)\\b",
+        "^[#>*\\-\\s]*to finish\\b[^:]{0,60}:",
+        "\\b(add|create|open|click|turn on|set up|re-?pair|pair) (a |an |the )?[^.]{0,60}\\b(in|on) (T3|the app|settings|the UI|its settings)\\b",
+        "\\band then I can\\b"
       ],
       "send_back": "You handed the user a step. If you can do it yourself with the access you have, do it now. If it truly needs them (a password you can't get, their phone, something physical), say exactly what and why in one line."
     },
