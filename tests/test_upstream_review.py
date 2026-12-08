@@ -145,6 +145,26 @@ class UpstreamReviewTest(unittest.TestCase):
         self.assertIn("**scripts or config changed**: `hooks/run.py`", out)
         self.assertIn("hook: run on every prompt", out)
 
+    def test_decided_answers_are_listed_first(self):
+        settings = os.path.join(self.home, ".config", "allthatstack", "upstream-review.json")
+        with open(settings) as f:
+            data = json.load(f)
+        data["decided"] = ["2026-12-07: `other` stays out.", "2026-12-07: leave `fresh` alone."]
+        with open(settings, "w") as f:
+            json.dump(data, f)
+        self.commit("skills/used/SKILL.md", "v2\n", "used: change")
+        out = self.run_review("list")
+        heading = "## Already decided (don't raise these again unless something new changes the reason)"
+        self.assertIn(heading + "\n\n- 2026-12-07: `other` stays out.\n- 2026-12-07: leave `fresh` alone.\n", out)
+        self.assertLess(out.index(heading), out.index("## theirs"))
+        # No settings file: nothing decided, and the list still runs.
+        os.remove(settings)
+        self.assertNotIn("Already decided", self.run_review("list"))
+        # A broken list fails, so no answer is quietly dropped.
+        with open(settings, "w") as f:
+            json.dump({"decided": "not a list"}, f)
+        self.assertIn("RESULT: failed (settings)", self.run_review("list", code=1))
+
     def test_a_missing_clone_is_skipped(self):
         shutil.rmtree(self.clone)
         out = self.run_review("list")

@@ -6,7 +6,9 @@
         time: in the last N days, default 30). Per source: the skills we use that changed, with
         their commits and the scripts they touched; skills we don't use that are new, removed or
         changed; changes behind the upstream skills our own skills are related to; and other
-        changes in the folders we watch. Markdown, ending with RESULT: ...
+        changes in the folders we watch. Markdown, ending with RESULT: ... It starts with the
+        settings' "decided" list, if there is one: what was already decided, so the agent doesn't
+        raise it again.
     upstream-review.py file --title T --body FILE [--dry-run]
         File one card (a GitHub issue, optionally on a project board) and record every source as
         reviewed up to the commit `list` showed.
@@ -25,7 +27,8 @@ sync last pulled. It never pulls, checks out or edits a clone. Reading the chang
 what matters is the agent's job (SKILL.md).
 
 Settings: ~/.config/allthatstack/upstream-review.json (see upstream-review.example.json beside
-this folder's SKILL.md), needed only to file a card. What was reviewed is kept in
+this folder's SKILL.md), needed only to file a card, plus an optional "decided" list of strings
+that `list` prints first. What was reviewed is kept in
 ~/.local/state/allthatstack/upstream-review.json. Needs Python 3.9 or later and git; filing also
 needs the GitHub CLI (gh), signed in.
 """
@@ -275,11 +278,34 @@ def review_source(name, src, skills, state, days):
     return head, len(watched)
 
 
+def load_decided(config):
+    """The settings' "decided" list: earlier answers the review shouldn't ask again. No settings
+    file is fine (the list is optional); a broken one fails, so no answer is quietly dropped."""
+    path = os.path.expanduser(config)
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            decided = json.load(f).get("decided", [])
+    except (OSError, ValueError, AttributeError) as e:
+        raise Failed("Can't read the settings %s: %s" % (config, e), "settings")
+    if not isinstance(decided, list) or not all(isinstance(d, str) and d.strip() for d in decided):
+        raise Failed("%s: decided must be a list of strings" % config, "settings")
+    return decided
+
+
 def cmd_list(args, state_path):
+    decided = load_decided(args.config)
     sources, skills = load_stack(args)
     state = load_state(state_path)
     print("# Upstream review, %s" % datetime.date.today().isoformat())
     print()
+    if decided:
+        print("## Already decided (don't raise these again unless something new changes the reason)")
+        print()
+        for d in decided:
+            print("- " + d.strip())
+        print()
     pending, changed, total = {}, [], 0
     for name in sorted(sources):
         head, n = review_source(name, sources[name], skills, state, args.days)

@@ -1,5 +1,5 @@
 {
-  "about": "Settings for allthatstack's upstream review. Copy to ~/.config/allthatstack/upstream-review.json and fill in your own. card.project is optional: leave it out to file a plain issue.",
+  "about": "Settings for allthatstack's upstream review. Copy to ~/.config/allthatstack/upstream-review.json and fill in your own. card.project is optional: leave it out to file a plain issue. decided is optional too: answers already given, which the review lists first and doesn't raise again.",
   "card": {
     "repo": "me/planning",
     "project": {
@@ -11,5 +11,8 @@
       ]
     },
     "footer": "Filed by the weekly upstream review (allthatstack's upstream-review skill)."
-  }
+  },
+  "decided": [
+    "2026-01-05: the example skill stays out, because another skill already does its job."
+  ]
 }

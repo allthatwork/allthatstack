@@ -159,7 +159,7 @@ A skill of your own can name the upstream skills it covers the same ground as, a
 
 A source can also list extra paths to watch beyond its skills' folders: `"watch": ["hooks"]`.
 
-Its settings, needed only to file the card, live in `~/.config/allthatstack/upstream-review.json`: the GitHub repo the card goes to, an optional project board with the fields to set, and a footer line. Start from [`upstream-review.example.json`](skills/upstream-review/upstream-review.example.json). What each review covered is kept in `~/.local/state/allthatstack/upstream-review.json`; a source's first review looks back 30 days.
+Its settings live in `~/.config/allthatstack/upstream-review.json`: the GitHub repo the card goes to, an optional project board with the fields to set, a footer line, and an optional `decided` list. Write each answer you've given there as one line, with its date and reason ("2026-01-05: the example skill stays out, because another skill already does its job"). `list` prints them first, and the agent doesn't raise them again unless an upstream change removes the reason. Start from [`upstream-review.example.json`](skills/upstream-review/upstream-review.example.json). What each review covered is kept in `~/.local/state/allthatstack/upstream-review.json`; a source's first review looks back 30 days.
 
 ```sh
 cp ~/.agents/skills/upstream-review/upstream-review.example.json ~/.config/allthatstack/upstream-review.json
