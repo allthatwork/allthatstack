@@ -17,6 +17,7 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | Turning a session's lessons into skill edits | `reflect` | pstack |
 | Review by one model | `ponytail-review` | ponytail |
 | Review by several models | `council` | tstack |
+| Picking up an old thread: drop it or continue it | `catch-up` | tstack |
 | A one-time audit of a whole repo | `ponytail-audit` | ponytail |
 | Writing the code (on trial) | `ponytail` | ponytail |
 | Writing | `avoid-ai-writing` | avoid-ai-writing |
@@ -24,12 +25,12 @@ The method comes from Lauren Tan's talk [All Code Is Slop (Except Mine)](https:/
 | Sending agents that stopped for no reason back to work (T3 Code, started by a launchd job) | `whip` | this repo |
 | Reading what the upstream repos changed each week | `upstream-review` | this repo |
 
-The pstack and ponytail skills are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose"), never on their own. The tstack skills, avoid-ai-writing and our own `correction-sweep`, `whip` and `upstream-review` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
+The pstack and ponytail skills and tstack's `catch-up` are name-only: they run when you ask for them by name (`/correct`, `$ponytail-review`, "use no-prose", `/catch-up`), never on their own. `catch-up` starts on "catch me up", which can mean only "summarize", and it closes pull requests and force-pushes. The other tstack skills, avoid-ai-writing and our own `correction-sweep`, `whip` and `upstream-review` are linked as they ship. `allthatstack.py list` prints the same list from the manifest.
 
 ## What is left out, and why
 
 - pstack's `poteto-mode` and `setup-pstack`: they carry Lauren Tan's own pull request habits and a model pick per role. tstack owns pull requests here.
-- pstack's `unslop`: avoid-ai-writing covers writing. `ketchup`, `recall` and `swarm`: we have other tools for those jobs, and two of the names clash with tools we already use.
+- pstack's `unslop` and `reframe`: avoid-ai-writing covers writing. `ketchup`, `recall` and `swarm`: we have other tools for those jobs, and two of the names clash with tools we already use.
 - The ponytail plugin and its hooks: they put its rules into every session. We want its skills only when asked. Also `ponytail-debt`, `ponytail-gain` and `ponytail-help`.
 
 ## Install
@@ -52,6 +53,7 @@ Run `sync` again whenever you like (we run it on every unlock). It pulls each cl
 - `~/.claude/skills/<name>` (Claude Code) and `~/.codex/skills/<name>` (Codex) become symlinks to `~/.agents/skills/<name>`, when that harness is installed.
 - A name-only folder holds a rewritten `SKILL.md` with `disable-model-invocation: true` in its header (Claude Code and Pi read it), an `agents/openai.yaml` with only `policy.allow_implicit_invocation: false` (Codex reads it), and symlinks into the clone for everything else. It is rebuilt only when upstream changed.
 - Rewrites in the manifest adapt a name-only `SKILL.md` to this layout. The pstack skills name Cursor's folders (`.cursor/skills`, `.cursor/rules`), so those become `.agents/skills`. `no-prose` links to a playbook inside `poteto-mode`, which we don't link, so that link becomes the file's full path in the clone. When upstream changes and a rewrite no longer finds its text, the sync fails loudly and keeps the last good build.
+- A source whose clone used to sit where its skill's link now goes (a one-skill repo cloned into `~/.agents/skills`, whose entry now puts the clone in `~/.agents/sources` and links a folder inside it) is moved to its new path, not cloned again. That's how avoid-ai-writing moved, so its link reaches the packaged skill folder with its scripts.
 - A plain file or folder in the way is moved to `~/.agents/replaced-<date>/`, never deleted. A missing clone, or a skill upstream moved, leaves the existing link alone and is reported. One failure doesn't stop the rest; the exit code is 1 at the end.
 
 `doctor` shows, per harness, which skills are linked and which are missing, and which clones are stale or absent. `sync --dry-run` shows what would change and changes nothing (it still fetches).

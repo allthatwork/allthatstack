@@ -262,10 +262,34 @@ class Stack:
         count = self.git("-C", path, "rev-list", "--count", "HEAD..@{u}")
         return int(count.stdout.strip() or 0) if count.returncode == 0 else None
 
+    def old_clone(self, src):
+        """A clone of src that sits where one of its skills now links from: a one-skill repo that
+        used to be cloned into ~/.agents/skills, whose manifest entry now puts the clone elsewhere
+        and links a folder inside it. None when there is no such clone."""
+        def plain(url):
+            url = url.rstrip("/")
+            return url[:-4] if url.endswith(".git") else url
+        for skill in self.skills:
+            old = skill["dest"]
+            if (skill["source"] == src["name"] and old != src["path"] and not os.path.islink(old)
+                    and os.path.isdir(os.path.join(old, ".git"))):
+                was = self.git("-C", old, "config", "--get", "remote.origin.url")
+                if was.returncode == 0 and plain(was.stdout.strip()) == plain(src["url"]):
+                    return old
+        return None
+
     # 1: clone or pull every source.
     def sync_sources(self):
         for src in self.sources.values():
             path, url = src["path"], src["url"]
+            old = None if os.path.lexists(path) else self.old_clone(src)
+            if old:
+                # Moved, not cloned again: the link step then finds the skill's place free.
+                self.say("move: the clone at %s to %s" % (old, path))
+                if self.dry:
+                    continue
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.move(old, path)
             if not os.path.lexists(path):
                 self.say("clone: %s into %s" % (url, path))
                 if not self.dry:

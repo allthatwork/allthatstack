@@ -207,6 +207,52 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(os.path.islink(self.p(".claude/skills/alpha")))
         self.assertTrue(os.path.isfile(self.p(".agents/skills/beta", allthatstack.MARKER)))
 
+    def test_clone_in_the_skills_folder_moves_to_its_new_place(self):
+        # A one-skill repo used to be cloned where its skill's link goes. Its manifest entry moves
+        # the clone to ~/.agents/sources and links the packaged folder inside it instead.
+        solo = os.path.join(self.upstream, "solo")
+        os.makedirs(os.path.join(solo, "skills/solo"))
+        with open(os.path.join(solo, "skills/solo/SKILL.md"), "w") as f:
+            f.write(SKILL % ("solo", "Packaged solo", "Solo", "solo"))
+        git("-C", solo, "add", "-A")
+        git("-C", solo, "commit", "-q", "-m", "package the skill")
+        self.assertEqual(self.sync()[0], 0)
+        self.assertTrue(os.path.isdir(self.p(".agents/skills/solo/.git")))
+        with open(self.manifest) as f:
+            data = json.load(f)
+        data["sources"]["solo"]["path"] = "~/.agents/sources/solo"
+        data["skills"][2]["folder"] = "skills/solo"
+        with open(self.manifest, "w") as f:
+            json.dump(data, f)
+        before = tree(self.home)
+        code, out, err = self.sync("--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("move: the clone at %s to %s" % (self.p(".agents/skills/solo"), self.p(".agents/sources/solo")), out)
+        self.assertEqual(tree(self.home), before)
+        code, out, err = self.sync()
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("clone:", out)
+        self.assertTrue(os.path.isdir(self.p(".agents/sources/solo/.git")))
+        self.assertEqual(os.readlink(self.p(".agents/skills/solo")), self.p(".agents/sources/solo/skills/solo"))
+        self.assertEqual(os.readlink(self.p(".claude/skills/solo")), self.p(".agents/skills/solo"))
+        self.assertFalse([d for d in os.listdir(self.p(".agents")) if d.startswith("replaced-")])
+        self.assertEqual(self.sync(), (0, "", ""))
+
+    def test_clone_of_another_repo_is_not_moved(self):
+        with open(self.manifest) as f:
+            data = json.load(f)
+        data["sources"]["solo"]["path"] = "~/.agents/sources/solo"
+        with open(self.manifest, "w") as f:
+            json.dump(data, f)
+        make_repo(self.p(".agents/skills/solo"), {"SKILL.md": "someone else's\n"})
+        code, out, err = self.sync()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("clone: %s" % os.path.join(self.upstream, "solo"), out)
+        replaced = [d for d in os.listdir(self.p(".agents")) if d.startswith("replaced-")]
+        self.assertEqual(len(replaced), 1)
+        self.assertTrue(os.path.isdir(self.p(".agents", replaced[0], "solo/.git")))
+        self.assertEqual(os.readlink(self.p(".agents/skills/solo")), self.p(".agents/sources/solo"))
+
     def test_second_run_changes_nothing(self):
         self.assertEqual(self.sync()[0], 0)
         before = tree(self.home)
@@ -345,8 +391,8 @@ class SyncTest(unittest.TestCase):
         sources, skills, hermes = allthatstack.load_stack(self.home, os.path.join(here, "stack.json"),
                                                          os.path.join(self.tmp, "none.json"))
         self.assertFalse(hermes)
-        self.assertEqual(len(skills), 20)
-        self.assertEqual(sum(s["mode"] == "name-only" for s in skills), 9)
+        self.assertEqual(len(skills), 21)
+        self.assertEqual(sum(s["mode"] == "name-only" for s in skills), 10)
         for skill in skills:
             if skill["source"] == allthatstack.SELF:
                 self.assertTrue(os.path.isfile(os.path.join(skill["src"], "SKILL.md")), skill["name"])

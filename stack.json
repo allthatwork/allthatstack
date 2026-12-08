@@ -20,7 +20,7 @@
     },
     "avoid-ai-writing": {
       "url": "https://github.com/conorbronsdon/avoid-ai-writing.git",
-      "path": "~/.agents/skills/avoid-ai-writing",
+      "path": "~/.agents/sources/avoid-ai-writing",
       "author": "Conor Bronsdon",
       "license": "MIT"
     }
@@ -165,8 +165,16 @@
       "job": "comments on GitHub"
     },
     {
+      "name": "catch-up",
+      "source": "tstack",
+      "folder": "skills/catch-up",
+      "mode": "name-only",
+      "job": "pick up an old thread: drop it or continue it"
+    },
+    {
       "name": "avoid-ai-writing",
       "source": "avoid-ai-writing",
+      "folder": "skills/avoid-ai-writing",
       "job": "writing"
     },
     {
