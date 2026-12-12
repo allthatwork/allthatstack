@@ -22,8 +22,9 @@ Files:
     ~/.local/state/allthatstack/replycheck-errors.log  what went wrong, when something did
 
 The config holds "rules" (each with a name and either "patterns", regular expressions matched
-line by line outside code blocks and optionally only in the "last_lines", or "max_words" with an
-optional "short_prompt" limit) and optional "skip_prompts": a reply to a prompt that matches one
+line by line outside code blocks and quotes and optionally only in the "last_lines", with an
+optional "unless": patterns that clear a line, such as one that already says why; or "max_words"
+with an optional "short_prompt" limit) and optional "skip_prompts": a reply to a prompt that matches one
 of them isn't checked, for prompts that come from another agent rather than a person.
 
 ALLTHATSTACK_STATE_DIR moves the two logs, and --config or ALLTHATSTACK_REPLYCHECK_CONFIG the rules.
@@ -53,6 +54,9 @@ SEND_BACK_HARNESSES = ("claude-code", "codex", "agy", "pi")
 TAIL_BYTES = 8 * 1024 * 1024  # a transcript can be large; the last turn is near the end
 MAX_HITS_PER_RULE = 5
 FENCE = re.compile(r"^\s*(```|~~~)")
+# Quoted text and inline code: words the agent quotes (a rule's own trigger phrase, a draft's
+# wording) aren't something it said to the user.
+QUOTED = re.compile(r'"[^"\n]{1,300}"|\u201c[^\u201d\n]{1,300}\u201d|`[^`\n]+`')
 
 
 class ConfigError(Exception):
@@ -100,6 +104,7 @@ def load_config(path):
             raise ConfigError("%s: rule %r needs patterns or max_words" % (path, name))
         try:
             compiled = [re.compile(p, re.IGNORECASE) for p in patterns]
+            unless = [re.compile(p, re.IGNORECASE) for p in rule.get("unless", [])]
         except (re.error, TypeError) as e:
             raise ConfigError("%s: rule %r has a bad pattern: %s" % (path, name, e))
         last = rule.get("last_lines")
@@ -111,7 +116,7 @@ def load_config(path):
         send_back = rule.get("send_back")
         if send_back is not None and not (isinstance(send_back, str) and send_back.strip()):
             raise ConfigError("%s: rule %r: send_back must be the message to send the agent" % (path, name))
-        rules.append({"name": name, "patterns": compiled, "last_lines": last, "max_words": max_words,
+        rules.append({"name": name, "patterns": compiled, "unless": unless, "last_lines": last, "max_words": max_words,
                       "short_prompt": short, "send_back": send_back})
     return rules, skip
 
@@ -146,7 +151,8 @@ def check(reply, rules, prompt=None):
         if rule["patterns"]:
             scope = lines[-rule["last_lines"]:] if rule["last_lines"] else lines
             for line in scope:
-                if any(p.search(line) for p in rule["patterns"]):
+                said = QUOTED.sub(" ", line)
+                if any(p.search(said) for p in rule["patterns"]) and not any(u.search(said) for u in rule["unless"]):
                     found.append(line)
                     if len(found) == MAX_HITS_PER_RULE:
                         break

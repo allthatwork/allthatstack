@@ -255,6 +255,50 @@ class ReplyCheckTest(unittest.TestCase):
         self.hook({"session_id": "r1", "last_assistant_message": "Should I push?"})
         self.assertIn("asks-permission  1  1", run("report").stdout)
 
+    # False hits from the first week of send-backs (2026-12-06 to 12-12), each next to a true hit
+    # the same rule still catches.
+    def example_hits(self, reply):
+        return [rule for rule, _ in replycheck.check(reply, replycheck.load_rules(EXAMPLE), "Go on.")]
+
+    def test_quoted_trigger_phrases_dont_count(self):
+        self.assertEqual(self.example_hits(
+            'The check fired on my own quotes of the old hand-back ("To finish the Air: add it", "only you can create").'), [])
+        self.assertEqual(self.example_hits("Only you can create the schedule."), ["hands-work-back"])
+
+    def test_a_draft_for_someone_else_isnt_a_hand_back(self):
+        self.assertEqual(self.example_hits("It would help to know where things stand on your side."), [])
+
+    def test_asking_with_the_reason_it_is_the_users_call(self):
+        for reply in ("Say the word and I'll post it as a new issue on their repo.",
+                      "Your call because it gives up the loop for now: say go and I'll switch it.",
+                      "Step 2 takes the server down for the timed runs. Say go and I'll start both.",
+                      "Should I put it on the TV now? I'm asking because it changes how your main TV looks."):
+            self.assertEqual(self.example_hits(reply), [], reply)
+        self.assertEqual(self.example_hits("Should I remove the leftover container?"), ["asks-permission"])
+
+    def test_someone_elses_open_pr_isnt_open_work(self):
+        for reply in ("It also kept the card worktree, whose PR #85 is still open.",
+                      "Still open: image input, PRs #114/#115, which he says he's reviewing next.",
+                      "Still open, all waiting on others:",
+                      "- **What's left:** 20 problems, mostly medium.",
+                      "I haven't started it: it's new engine work and you haven't said go."):
+            self.assertEqual(self.example_hits(reply), [], reply)
+        for reply in ("**Not done:**\n- the export test", "**What's left:**\n- the export test",
+                      "The one thing still open is item 4.", "I haven't started the GPU check."):
+            self.assertEqual(self.example_hits(reply), ["leaves-work-open"], reply)
+
+    def test_questions_before_starting_are_checked(self):
+        reply = ("Three questions before I start:\n"
+                 "1. **Editor:** I'd ship v1 with widgets set in the theme config, no rebuild needed. OK?")
+        self.assertEqual(self.example_hits(reply), ["asks-what-it-knows", "asks-what-it-knows"])
+
+    def test_bad_unless_pattern_is_a_config_error(self):
+        bad = os.path.join(self.tmp, "bad.json")
+        with open(bad, "w") as f:
+            f.write('{"rules": [{"name": "x", "patterns": ["a"], "unless": ["("]}]}')
+        with self.assertRaises(replycheck.ConfigError):
+            replycheck.load_rules(bad)
+
     def test_example_rules_load(self):
         self.assertEqual([r["name"] for r in replycheck.load_rules(EXAMPLE)],
                          ["asks-permission", "asks-what-it-knows", "hands-work-back", "long-reply", "leaves-work-open"])

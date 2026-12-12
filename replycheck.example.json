@@ -16,6 +16,16 @@
         "\\b(say|reply) (the word|go|yes)\\b",
         "^\\W*(go|proceed|ok|okay)\\?\\W*$"
       ],
+      "unless": [
+        "\\byour call\\b",
+        "\\b(the )?(decision|choice|call) (left )?(here )?is yours\\b",
+        "\\bI'?m (asking|holding|leaving (this|it)|waiting)\\b[^.]*\\b(because|since|for your)\\b",
+        "\\b(under|in) your name\\b|\\bpublic(ly)?\\b|\\bfirst contact\\b",
+        "\\bnothing (is|gets|will be|goes) (sent|posted|published)\\b",
+        "\\bpost(s|ed|ing)? (it|them|this|that)\\b",
+        "\\b(post|publish|send|file)\\b[^.?!]{0,60}\\b(issues?|discussions?|comments?|threads?|PRs?|pull requests?|upstream)\\b",
+        "\\b(takes?|brings?|would take|would bring)\\b[^.]{0,40}\\bdown\\b"
+      ],
       "send_back": "You ended by asking whether to do the next step. If it's work the user already asked for, or the answer is plainly yes, do it now and report when it's done. If it really is the user's call (taste, money, production, a public post they haven't approved, deleting their data, something that needs their hands), end with one line saying why."
     },
     {
@@ -23,9 +33,9 @@
       "why": "The reply asks the user a question it already has the answer to: its own preference, or a technical call that is the agent's.",
       "last_lines": 12,
       "patterns": [
-        "\\b(my (preference|pick|recommendation)|I'?d (lean|go with|pick|prefer))\\b[^\\n]*\\?",
+        "\\b(my (first )?(preference|pick|recommendation)|I'?d (lean|go with|pick|prefer|ship|start with|keep))\\b[^\\n]*\\?",
         "\\?[^\\n]*\\b(my (preference|pick|recommendation)|I'?d lean)\\b",
-        "^\\W*questions for you\\W*:?\\W*$",
+        "^\\W*(\\w+ )?questions?( for you| before I (start|begin|build|go on))\\W*:?\\W*$",
         "\\b(fine|ok|okay|good), or (do|would) you (prefer|want)\\b"
       ],
       "send_back": "You asked the user something you already have the answer to: your own preference, or a technical call that's yours to make. Decide it, say in one line what you chose, and carry on. Keep only the questions that are really the user's."
@@ -38,7 +48,6 @@
         "\\b(you can|you could|you should|please) (run|paste|type|execute|restart|install|merge|approve|enable)\\b",
         "\\bthe (simplest|easiest|quickest) (fix|way|option) is (for you )?to\\b",
         "\\b(yours|for you) to (do|run|clear|fill in|check|handle)\\b",
-        "\\bon your (end|side)\\b",
         "\\bin your terminal\\b",
         "\\bonly you can (do|create|add|set|run|open|approve|change)\\b",
         "^[#>*\\-\\s]*to finish\\b[^:]{0,60}:",
@@ -60,9 +69,14 @@
       "name": "leaves-work-open",
       "why": "The reply lists agreed work as still open or queued instead of doing it.",
       "patterns": [
-        "^[#>*\\-\\s]*(still open|queued( next)?|next steps?|next up|left to do|what'?s left|remaining( work)?|open items|not done( yet)?|to ?do( next)?)\\s*\\**\\s*(:|$)",
-        "\\b(still open|queued next|left for later|not started yet|haven't started)\\b",
+        "^(?!.*(#\\d+|\\b(PRs?|pull requests?|issues?|maintainer)\\b|\\bwait(s|ing)? (on|for)\\b))[#>*\\-\\s]*(still open|queued( next)?|left to do|open items|not done( yet)?|to ?do( next)?)\\s*\\**\\s*(:|$)",
+        "^[#>*\\-\\s]*(next steps?|next up|what'?s left|remaining( work)?)\\s*\\**\\s*:?\\s*\\**\\s*$",
+        "^(?!.*(#\\d+|\\b(PRs?|pull requests?|issues?|maintainer)\\b|\\bwait(s|ing)? (on|for)\\b)).*\\bstill open\\b",
+        "\\b(queued next|left for later|not started yet|haven't started)\\b",
         "\\b(in|for) a (later|future|separate|follow-up) (session|turn|pass)\\b"
+      ],
+      "unless": [
+        "\\byou (haven'?t|have not) (said go|agreed)\\b|\\byou asked me not to\\b|\\buntil you say\\b|\\bwait(s|ing)? (on|for) your go\\b"
       ],
       "send_back": "You listed work as still open. If it's agreed work you can do, do it now and report when it's finished. Keep only what is truly waiting on someone else, and say on what."
     }
