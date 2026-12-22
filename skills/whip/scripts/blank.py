@@ -21,7 +21,7 @@ It never touches a database. T3 Code keeps its own copy of every thread's output
 backups may hold older versions of these files, so blanking tidies up but doesn't end an exposure:
 replacing the credential does.
 
---root adds a folder to look in. Needs Python 3.9 or later, nothing else.
+Files over 1 GB are named and left out unless you add --big. --root adds a folder to look in. Needs Python 3.9 or later, nothing else.
 """
 
 import argparse
@@ -29,7 +29,6 @@ import base64
 import datetime
 import glob
 import json
-import mmap
 import os
 import re
 import sys
@@ -43,6 +42,8 @@ ROOTS = ("~/.claude/projects", "~/.claude/history.jsonl", "~/.claude/debug", "~/
          "~/.gemini/antigravity-cli/log", "~/.gemini/antigravity-cli/brain", "~/.local/state/allthatstack")
 DATABASE = re.compile(r"\.(sqlite3?|db)(-wal|-shm|-journal)?$", re.IGNORECASE)
 SHORTEST = 8
+PIECE = 4 << 20
+BIGGEST = 1 << 30  # a file over 1 GB is reported and left out, unless --big
 
 
 def usable(value):
@@ -103,19 +104,31 @@ def places(data, needles):
 
 
 def blank(path, st, needles, dry):
-    """How many copies the file holds. Unless dry, they are overwritten in place."""
-    with open(path, "rb" if dry else "r+b") as f:
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+    """How many copies the file holds. Unless dry, they are overwritten in place. It reads a piece at
+    a time, so a big file costs time but not memory."""
+    keep = max(map(len, needles)) - 1  # carried over, for a copy that lies across two pieces
+    count, start, rest = 0, 0, b""
+    with open(path, "rb" if dry else "r+b", buffering=0) as f:
+        while True:
+            f.seek(start + len(rest))
+            piece = f.read(PIECE)
+            if not piece:
+                break
+            data = rest + piece
             found = places(data, needles)
-        if found and not dry:
-            for a, b in found:
-                f.seek(a)
-                f.write(b"*" * (b - a))
-            f.flush()
+            count += len(found)
+            if found and not dry:
+                for a, b in found:
+                    f.seek(start + a)
+                    f.write(b"*" * (b - a))
+            # What was just found must not be found again in the part that is carried over.
+            carry = max(len(data) - keep, max((b for _, b in found), default=0))
+            start, rest = start + carry, data[carry:]
+        if count and not dry:
             os.fsync(f.fileno())
-    if found and not dry:
+    if count and not dry:
         os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    return len(found)
+    return count
 
 
 def day(text):
@@ -134,6 +147,7 @@ def main(argv=None):
     ap.add_argument("--stdin", action="store_true", help="take the values from standard input, one per line")
     ap.add_argument("--root", action="append", default=[], help="another folder to look in")
     ap.add_argument("--only-root", action="store_true", help="look only in the --root folders")
+    ap.add_argument("--big", action="store_true", help="look in files over 1 GB too")
     ap.add_argument("--dry-run", action="store_true", help="count the copies and change nothing")
     args = ap.parse_args(argv)
     if bool(args.names or args.pattern) != bool(args.sources) or not (args.sources or args.stdin):
@@ -169,6 +183,10 @@ def main(argv=None):
     roots = args.root if args.only_root else list(ROOTS) + args.root
     copies, hit, failed = 0, [], 0
     for path, st in files(roots, args.since):
+        if st.st_size > BIGGEST and not args.big:
+            failed += 1
+            print("- not checked, %.1f GB (--big does): %s" % (st.st_size / 1e9, path))
+            continue
         try:
             n = blank(path, st, needles, args.dry_run)
         except (OSError, ValueError) as e:
@@ -180,7 +198,7 @@ def main(argv=None):
             hit.append(path)
             print("- %s: %d" % (path, n))
     if args.dry_run:
-        print("RESULT: %d copies in %d files, nothing changed (dry run)" % (copies, len(hit)))
+        print("RESULT: %d copies in %d files, %d files not checked, nothing changed (dry run)" % (copies, len(hit), failed))
         return 0
     left = 0
     for path in hit:

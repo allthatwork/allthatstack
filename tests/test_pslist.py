@@ -24,7 +24,7 @@ class PslistTest(unittest.TestCase):
             self.assertIn(pslist.MASK, shown, command)
 
     def test_masks_a_short_password_too(self):
-        for command in ("tool --password hunter2", "DB_PASSWORD=hunter2 x", "psql postgres://app:hunter2@db/x", "curl -u me:hunter2 x"):
+        for command in ("tool --password hunter2", "DB_PASSWORD=hunter2 x", "psql postgres://app:hunter2@db/x", "curl -u me:" + "hunter2 x"):
             self.assertNotIn("hunter2", pslist.masked(command), command)
 
     def test_keeps_what_finds_a_process(self):

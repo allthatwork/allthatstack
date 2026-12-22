@@ -58,7 +58,7 @@ class BlankTest(unittest.TestCase):
 
     def test_dry_run_changes_nothing(self):
         r = self.run_blank("--names", "APP_TOKEN", "--from", self.transcript, "--dry-run")
-        self.assertIn("RESULT: 1 copies in 1 files, nothing changed", r.stdout)
+        self.assertIn("RESULT: 1 copies in 1 files, 0 files not checked, nothing changed", r.stdout)
         self.assertIn(TOKEN, self.read(self.transcript))
 
     def test_takes_a_value_from_a_store(self):
@@ -73,6 +73,19 @@ class BlankTest(unittest.TestCase):
         path = self.put(".claude/projects/p/t.jsonl", "field value was <<%s>>" % TOKEN)
         self.assertEqual(self.run_blank("--pattern", "<<(.+?)>>", "--from", path).returncode, 0)
         self.assertNotIn(TOKEN, self.read(path))
+
+    def test_finds_copies_wherever_a_big_file_is_cut(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import blank
+        size, blank.PIECE = blank.PIECE, 64
+        self.addCleanup(setattr, blank, "PIECE", size)
+        for shift in range(70):
+            text = "x" * shift + (TOKEN + "-") * 9
+            path = self.put("cut.log", text)
+            needles = blank.forms(TOKEN)
+            self.assertEqual(blank.blank(path, os.stat(path), needles, True), 9, shift)
+            self.assertEqual(blank.blank(path, os.stat(path), needles, False), 9, shift)
+            self.assertEqual(self.read(path), "x" * shift + ("*" * len(TOKEN) + "-") * 9)
 
     def test_leaves_databases_config_and_older_files_alone(self):
         db = self.put(".t3/userdata/logs/x.sqlite", TOKEN)

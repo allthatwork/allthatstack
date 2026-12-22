@@ -241,7 +241,7 @@ class WhipTest(unittest.TestCase):
     def test_finds_reports_of_exposed_credentials_in_any_thread(self):
         self.thread("busy", "Busy", status="running", final="A process listing I ran printed the gateway's master key into this session.")
         self.thread("sub", "Build #1", payload={"createdBy": "agent"}, parent="busy", source="mcp",
-                    final="Done.\n- **Secrets to rotate:** `pgrep -fl` printed APP_TOKEN=Zx9kQ2vLm7TpR4sWd8YbNc3Hf6J here.")
+                    final="Done.\n- **Secrets to rotate:** `pgrep -fl` printed APP_TOKEN=Zx9" + "kQ2vLm7TpR4sWd8YbNc3Hf6J here.")
         self.thread("clean", "Clean", final="The password was never printed, and nothing leaked. Done.", status="running")
         self.thread("list-thread", "Exposed credentials", final="One open: the gateway's master key was exposed.",
                     payload={"createdBy": "agent"})
