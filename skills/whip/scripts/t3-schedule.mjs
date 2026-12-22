@@ -4,7 +4,7 @@
 // messages).
 //
 //   node t3-schedule.mjs --project <project title or id> [--provider claudeAgent]
-//                        [--model claude-opus-5-5] [--effort high] [--dry-run]
+//                        [--model claude-opus-5-6] [--effort high] [--dry-run]
 //
 // With --title, --prompt and --at it creates any other timed task, each run in a new thread:
 //
@@ -85,7 +85,7 @@ const payload = {
 	workspaceStrategy: { type: "root" },
 	modelSelection: {
 		instanceId: opt("provider", "claudeAgent"),
-		model: opt("model", "claude-opus-5-5"),
+		model: opt("model", "claude-opus-5-6"),
 		options: [
 			{ id: "effort", value: opt("effort", "high") },
 			{ id: "fastMode", value: false },
