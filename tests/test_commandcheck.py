@@ -85,6 +85,7 @@ class CommandCheckTest(unittest.TestCase):
                      "until grep -q done log; do sleep 5; done; tail log", "while true; do\n  date\n  sleep 10\ndone",
                      "timeout 600 bash -c 'until [ -f x ]; do sleep 3; done'", "(nohup ./run.sh > log 2>&1 &); sleep 75; cat log")
         self.passes("sleep 5", "sleep 59", "sleep 0.5", "while read -r l; do echo $l; done < f", "echo sleeping 90", "grep -n 'no sleep 90' f",
+                    "ps aux | grep 'sleep 600'", "git commit -m 'fix: `sleep 90` in the docs'", "agent -p \"Run 'sleep 90' and report\"",
                     "./server & sleep 3; curl localhost")
 
     def test_foreground_wait_ways_out(self):
