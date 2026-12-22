@@ -68,6 +68,19 @@
         "\\bdifferent password\\b"
       ],
       "message": "Agents have this one: read it from the vault."
+    },
+    {
+      "name": "prints-credentials",
+      "why": "A process listing with arguments, or a dump of the environment, copies live credentials into the agent's transcript.",
+      "patterns": [
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*(?:/bin/)?ps\\s+(?=-?\\w)(?![^|;&\\n]*(?<=\\s)-?\\w*[oO](?=[\\s=]))(?![^|;&\\n]*(?<=\\s)-\\w*p\\s*[\\d$\\\"'])[^|;&\\n]*",
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*(?:/bin/)?ps\\s(?![^|;&\\n]*(?<=\\s)-\\w*p\\s*[\\d$\\\"'])[^|;&\\n]*(?<=\\s)-?\\w*[oO][\\s=]*[^|;&\\n]*\\b(?:args|command|cmd|cmdline)\\b",
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*(?:/usr/bin/)?pgrep\\s(?:[^|;&\\n]*\\s)?(?:-\\w*a\\w*|--list-full|-\\w*f\\w*l\\w*|-\\w*l\\w*f\\w*)(?=\\s)",
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*(?:(?:/usr/bin/)?env|printenv|export\\s+-p)\\s*(?=$|[|;&>)'\\\"\\n])(?![^;&\\n]*\\|\\s*(?:cut\\s+-d\\s*['\\\"]?=['\\\"]?\\s+-f\\s*1\\b|sed\\s+(?:-\\w+\\s+)*['\\\"]s[/|]=\\.\\*|awk\\s+-F\\s*['\\\"]?=['\\\"]?\\s+['\\\"]\\{\\s*print \\$1\\s*\\}|wc\\s+-l|grep\\s+-\\w*[cq]))",
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*set\\s*\\|(?![^;&\\n]*\\|\\s*(?:cut\\s+-d\\s*['\\\"]?=['\\\"]?\\s+-f\\s*1\\b|sed\\s+(?:-\\w+\\s+)*['\\\"]s[/|]=\\.\\*|awk\\s+-F\\s*['\\\"]?=['\\\"]?\\s+['\\\"]\\{\\s*print \\$1\\s*\\}|wc\\s+-l|grep\\s+-\\w*[cq]))",
+        "(?:^|[;&\\n]|\\|\\||\\$\\(|`|\\b(?:do|then|else|sudo|exec|time)\\s|\\b(?:ssh\\s[^'\\\"\\n;|&]*|(?:ba|z)?sh\\s+-\\w*c\\s*\\\\?)['\\\"]|\\bssh\\s+(?:-\\S+\\s+(?:\\w+=\\S+\\s+)?)*[\\w@.-]+\\s|\\bdocker\\s+exec\\s[^|;&\\n]*?\\s|\\bkubectl\\s[^|;&\\n]*?\\s--\\s)\\s*printenv\\s+\\w*(?:KEY|TOKEN|SECRET|PASS)\\w*"
+      ],
+      "message": "This prints live keys and passwords from other processes' command lines or the environment into your transcript. For processes use python3 ~/.agents/sources/allthatstack/pslist.py '<pattern>' (the same list, credentials masked; on another host: ssh <host> python3 - '<pattern>' < ~/.agents/sources/allthatstack/pslist.py), pgrep -f (pids only) or ps -o pid,etime,comm. For the environment use env | cut -d= -f1 (names only), or [ -n \"$NAME\" ] && echo set."
     }
   ]
 }

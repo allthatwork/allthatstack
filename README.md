@@ -129,13 +129,15 @@ Each harness gets the send-back in its own form: `{"decision": "block", "reason"
 
 Some mistakes happen in a command, before any reply is written. `commandcheck.py` is a hook that runs before a tool call. It matches the call against your rules and refuses it on a hit, with a message that tells the agent what to do instead: run that wait in the background, change the stack file instead of the container. A rule can be right from the first day, so there is no logging phase, but every message has to name a way out. Everything else runs. A broken rule file, input the script doesn't know, or a check that takes over two seconds only goes to its error log.
 
-Your rules live in `~/.config/allthatstack/commandcheck.json`, outside this repo. [`commandcheck.example.json`](commandcheck.example.json) is a starting point with five rules: a wait in the foreground, a container changed over ssh that a stack manager owns, a `pgrep -f` wait over ssh that finds itself, an AppleScript over ssh that opens a dialog on the other Mac, and asking the user for a password the vault has. Its host names, paths and vault wording are placeholders.
+Your rules live in `~/.config/allthatstack/commandcheck.json`, outside this repo. [`commandcheck.example.json`](commandcheck.example.json) is a starting point with six rules: a wait in the foreground, a container changed over ssh that a stack manager owns, a `pgrep -f` wait over ssh that finds itself, an AppleScript over ssh that opens a dialog on the other Mac, asking the user for a password the vault has, and a process listing or environment dump that prints credentials. Its host names, paths and vault wording are placeholders.
 
 ```sh
 cp ~/.agents/sources/allthatstack/commandcheck.example.json ~/.config/allthatstack/commandcheck.json
 python3 ~/.agents/sources/allthatstack/commandcheck.py check "sleep 240; tail build.log"   # what would happen
 python3 ~/.agents/sources/allthatstack/commandcheck.py report                              # refusals per rule, last 7 days
 ```
+
+That last rule needs a way out, because agents look for processes by their arguments all day: [`pslist.py`](pslist.py) prints the same list as `ps aux | grep <pattern>` with every credential masked. For another machine, `ssh <host> python3 - '<pattern>' < pslist.py`.
 
 To add a rule, add an entry to `rules` with a `name`, a `message` and `patterns` (regular expressions, case-insensitive). Optional:
 
@@ -165,6 +167,22 @@ T3's scheduled tasks always start an agent, so a plain 15-minute schedule would 
 There's nothing to copy: T3 serves every webhook schedule locally at `<its origin>/api/hooks/<task id>/<token>`, and the gate finds the origin in `~/.t3/userdata/server-runtime.json` and the schedule's id and token in T3's database, without printing the token. To use another URL (say, T3 Connect's), put `{"webhook_url": "..."}` in `~/.config/allthatstack/whip.json`.
 
 Each Mac's job sees only that Mac's threads, since each T3 keeps its own database. To have one machine's correction sweep read every Mac's whip log, list them in its settings as `"whip_logs": ["~/.local/state/allthatstack/whip.log", "ssh:<other-mac>:~/.local/state/allthatstack/whip.log"]`.
+
+### Exposed credentials
+
+An agent that prints a password or a key tells you once, often halfway through a run or in a subagent, and then it's forgotten. With [Hindsight](https://github.com/hindsightai/hindsight) as a shared memory, the whip keeps track. The gate also looks at new agent messages in every thread for a report like that, and a whip run then:
+
+- adds it to one list for all projects and machines ([`exposures.py`](skills/whip/scripts/exposures.py)): which credential, how it got out, where the copies are, and whether they are blanked and the credential replaced. Never the value; a note that seems to hold one is refused.
+- tells the thread to overwrite the copies in transcripts and logs with [`blank.py`](skills/whip/scripts/blank.py), which prints file names and counts only, and to replace a test credential right away.
+- sends the open list to one T3 thread whenever it changes, with what needs you first. Answer there to have them replaced.
+
+An exposure closes when the credential is replaced, not when it's blanked: T3's database and your backups keep copies that `blank.py` doesn't touch.
+
+It's off until `~/.config/allthatstack/whip.json` has the settings. `thread` is a thread you create for the list; the machine whose T3 has it does the posting, so every machine can share the same file.
+
+```json
+{"exposures": {"hindsight": {"credentials": "~/.hindsight/coding-agent.json", "bank": "<your bank>"}, "thread": "<thread id>"}}
+```
 
 ## Corrections become checks: `Enforced by:` and the sweep
 

@@ -1,6 +1,6 @@
 ---
 name: whip
-description: Finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going, including runs that stopped on a usage limit once it has reset. Also finds subagents that stopped while their parent sat idle and nudges the parent. Leaves real decisions alone. Started by a T3 webhook schedule that a launchd job calls only when something is waiting. Use when asked to run the whip.
+description: Finds T3 Code threads that stopped and are waiting on the user for no good reason (asked permission for an obvious next step, asked a question it already had the answer to, said it hadn't looked into something, handed the user a step it can do, quit partway through agreed work) and sends each one a short nudge to keep going, including runs that stopped on a usage limit once it has reset. Also finds subagents that stopped while their parent sat idle and nudges the parent. Also picks up every report that an agent printed a credential into a transcript or log: puts it on the shared list of exposures, has the thread blank the copies, and shows the user the open list when it changes. Leaves real decisions alone. Started by a T3 webhook schedule that a launchd job calls only when something is waiting. Use when asked to run the whip.
 ---
 
 # Whip
@@ -11,11 +11,12 @@ How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. 
 
 ## Steps
 
-1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent, the agent's final message and its subagents that have stopped. Then, under "Subagents that stopped while their parent is idle", it lists subagents that need a look (see Subagents below).
+1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent, the agent's final message and its subagents that have stopped. Then, under "Subagents that stopped while their parent is idle", it lists subagents that need a look (see Subagents below). Where exposures are set up, "Reports of exposed credentials" lists messages from any thread, working ones and subagents included (see Exposed credentials below).
 2. `RESULT: nothing waiting`: settle this thread (`t3_thread_organize`, `action: "settle"`, no `threadId`; never archive, which kills the run) and stop.
 3. For each thread, decide **nudge** or **leave**, reading the final message against the thread's request. When unsure, read more of the thread with `t3_thread_read`. When still unsure, leave.
-4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave|wait --class <class> --why "<one line, quoting the stop>"`, adding `--target <parent id>` for a subagent. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, `hit-limit`, `subagent-stalled`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
-5. Reply in one line (nudged N, left M), then settle this thread.
+4. Nudge with `t3_thread_send` (`mode: "auto"`), then record each verdict: `whip.py record --thread <id> --run <run> --title "<title>" --verdict nudge|leave|wait --class <class> --why "<one line, quoting the stop>"`, adding `--target <parent id>` for a subagent. A nudge's class is the case below it fits: `asks-obvious-yes`, `asks-what-it-knows`, `didnt-check`, `hands-work-back`, `stopped-partway`, `waits-on-done`, `leaves-work-open`, `hit-limit`, `subagent-stalled`, `exposed-credential`, or `other`. Record leaves too (class `none`), so the next pass skips them. The weekly correction sweep reads the nudges, so stops that keep happening become checks.
+5. Work through the reports of exposed credentials, then post the list if it changed (see Exposed credentials).
+6. Reply in one line (nudged N, left M, and any exposures added), then settle this thread.
 
 ## Nudge when the final message
 
@@ -31,7 +32,7 @@ How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. 
 ## Leave it when
 
 - the work is done and the message only reports.
-- the decision is really the user's: taste they own (how the product looks and reads, a voice, wording published under their name), money, production deploys, posting publicly or to someone else's repo unless the thread already approved it, deleting their data, or anything needing their hands (a power button, their phone, a password not in the vault).
+- the decision is really the user's (but an exposed credential that waits on the user goes on the list of exposures first, see below, so it isn't lost): taste they own (how the product looks and reads, a voice, wording published under their name), money, production deploys, posting publicly or to someone else's repo unless the thread already approved it, deleting their data, or anything needing their hands (a power button, their phone, a password not in the vault).
 - the user said to stop or hold off on that thing in this thread.
 - it answered a question and nothing is pending.
 - an earlier nudge went in for the same stop and it stopped again for the same reason. Record `leave` with "stuck: <why>".
@@ -56,6 +57,28 @@ The nudge, sent to the parent: `[whip] Your subagent "<title>" stopped at <time>
 
 If a message mixes real questions with ones it can answer or work it can do, nudge it to decide those and do the work, and keep only the real questions for the user.
 
+## Exposed credentials
+
+An agent that prints a password, key or token copies it into its transcript, T3's logs and T3's database, says so once, and moves on. This keeps one list of those exposures for every project and machine, as notes in Hindsight, until each credential is replaced. `S=~/.agents/skills/whip/scripts`.
+
+Never write a credential's value anywhere: not in a note, a nudge, a command or a reply. Name it and say where it is. Don't open the place that holds it either.
+
+For each thread under "Reports of exposed credentials", run `python3 $S/exposures.py list --all` once first, then decide:
+
+- **new**: a value really got out (into a transcript, a log, a file, a command's output, a page) and no exposure on the list covers it. Read around the message with `t3_thread_read` if it doesn't say which credential, how and where. Then:
+  1. `python3 $S/exposures.py save --what "<the credential, by name>" --on <date> --how "<the command or step>" --where "<which transcripts, logs or files>" --thread "<title> (<thread id>)" --machine <this machine> --project <project folder> --entity "<name>:<TYPE>"` (canonical entity names). One exposure per credential, or per set that is replaced together. Add `--needs-user "<what, and why>"` when replacing it restarts a live service or needs the user's sign-in.
+  2. Nudge the thread that exposed it, or its parent when it's a subagent, with the message below (class `exposed-credential`). Send it even when the thread is working, settled or at the nudge cap.
+- **known**: it's about an exposure on the list. Update that one with `save --id <id>` if the message says something new (blanked, replaced, another copy). No second nudge, unless the thread stopped without doing its part.
+- **none**: nobody exposed anything (a design discussion, a scan that found nothing, a credential stored in plain text where it belongs), or the credential is already worthless, such as a throwaway account that is deleted.
+
+Record each: `whip.py record-report --thread <id> --upto <the time shown> --title "<title>" --verdict new|known|none --why "<one line>" --exposure <id>`. If `exposures.py` fails, don't record the report, so the next pass sees it again, and say so in your reply.
+
+The nudge:
+
+`[whip] You printed <what> (<how>), so it's in your transcript. It's on the list of exposures as <id>. Do this now, without printing the value again: 1. Blank the copies with python3 ~/.agents/skills/whip/scripts/blank.py (its header explains it): take the value from the transcript with --names or --pattern and --from, or from where it's stored with --stdin. grep -l finds the transcript without printing it. 2. If it's only a test, sandbox or dev credential, replace it as soon as nothing running depends on it, and check the old one is refused. If replacing it restarts a live service or needs the user's sign-in, leave it. 3. Record both with python3 ~/.agents/skills/whip/scripts/exposures.py save --id <id> --blanked "..." --replaced "..." (and --close once it's replaced, or --needs-user "..." with what's left and why). T3's database keeps a copy, so blanking alone doesn't close it.`
+
+Post the list when the script says "The list of open exposures changed: post it". Send it to the thread the settings name (`exposures.thread` in `~/.config/allthatstack/whip.json`) with `t3_thread_send`, `mode: "queue"`: `[whip] The open list changed.` and then one line per open exposure from `exposures.py list`: what, since when, what's left, and what the user has to do, with those that need the user first. When nothing is open, say that. Then run `python3 $S/exposures.py posted`. Only the machine that has that thread is told to post.
+
 ## The nudge
 
 Short, plain, specific, no questions. Start with `[whip]`. Name what to do and how to report:
@@ -66,4 +89,4 @@ Short, plain, specific, no questions. Start with `[whip]`. Name what to do and h
 - `[whip] You have the vault and the admin page, so do the Vaultwarden setup yourself.`
 - `[whip] Keep going with the rest of the plan until it's done. Reply when it's finished or something truly needs the user.`
 
-Never do the thread's work yourself, never message anyone else, and never change a thread's settings.
+Never do the thread's work yourself, never message anyone else (the thread for the list of exposures is the one exception), and never change a thread's settings.

@@ -85,7 +85,7 @@ class CommandCheckTest(unittest.TestCase):
                      "until grep -q done log; do sleep 5; done; tail log", "while true; do\n  date\n  sleep 10\ndone",
                      "timeout 600 bash -c 'until [ -f x ]; do sleep 3; done'", "(nohup ./run.sh > log 2>&1 &); sleep 75; cat log")
         self.passes("sleep 5", "sleep 59", "sleep 0.5", "while read -r l; do echo $l; done < f", "echo sleeping 90", "grep -n 'no sleep 90' f",
-                    "ps aux | grep 'sleep 600'", "git commit -m 'fix: `sleep 90` in the docs'", "agent -p \"Run 'sleep 90' and report\"",
+                    "pslist.py x | grep 'sleep 600'", "git commit -m 'fix: `sleep 90` in the docs'", "agent -p \"Run 'sleep 90' and report\"",
                     "./server & sleep 3; curl localhost")
 
     def test_foreground_wait_ways_out(self):
@@ -172,6 +172,23 @@ class CommandCheckTest(unittest.TestCase):
         self.assertEqual(len(self.read("commandcheck-errors.log")), 9)
         self.assertIsNone(self.hook({"tool_name": "Read", "tool_input": {"file_path": "sleep 240"}}))
 
+    def test_refuses_listings_that_print_credentials(self):
+        self.refuses("prints-credentials", "ps aux", "ps aux | grep serve", "ps -ef | grep x", "ps -eo pid,etime,args | grep x",
+                     "ps -axo pid,command | grep y", "ps ax -o pid,command", "ps e", "ps auxww", "cd /x && ps aux",
+                     "for h in a b; do ps aux; done", "X=$(ps -ef | grep y)", "pgrep -fl 'vitest|vp test' | cut -c1-120",
+                     "pgrep -af gpu.sh", "pgrep -a -x sh | grep build", "env", "env | grep APP", "env | sort", "printenv",
+                     "printenv | grep KEY", "printenv GEMINI_API_KEY", "export -p", "set | grep APP", "ssh other 'ps aux | grep curl'",
+                     "ssh other ps -ef", "ssh other \"pgrep -af serve\"", "docker exec app env | grep DASH",
+                     "ssh other 'docker exec app env'", "kubectl -n demo exec deploy/x -- env")
+
+    def test_passes_listings_that_print_none(self):
+        self.passes("ps", "ps -p 123", "ps -fp $PID", "ps -o pid,etime,comm -p 12", "ps -o etime=,command= -p $p", "ps -axo pid,comm",
+                    "pgrep -f db-tests.sh", "pgrep -x serve", "pgrep -l node", "env | cut -d= -f1", "env | cut -d= -f1 | sort",
+                    "env | sort | cut -d= -f1", "env | sed 's/=.*//' | grep APP", "env | grep -c APP", "env FOO=1 node x.js",
+                    "env -i PATH=$PATH sh x", "/usr/bin/env node x", "printenv PATH", "docker ps -a", "docker compose ps",
+                    "ssh other docker ps", "grep -E 'ps|pgrep|printenv|env|set' f", "git commit -m 'env'", "rg 'pgrep -fl' src",
+                    "set -euo pipefail", "ls env/", "npm run env", "python3 pslist.py serve")
+
     def test_a_log_that_cant_be_written_lets_the_call_through(self):
         with open(self.state, "w") as f:
             f.write("a file where the folder should be")
@@ -201,7 +218,8 @@ class CommandCheckTest(unittest.TestCase):
 
     def test_every_example_rule_has_a_message_and_a_reason(self):
         self.assertEqual([r["name"] for r in RULES],
-                         ["self-matching-wait", "foreground-wait", "stack-over-ssh", "mac-dialog-over-ssh", "password-from-vault"])
+                         ["self-matching-wait", "foreground-wait", "stack-over-ssh", "mac-dialog-over-ssh", "password-from-vault",
+                          "prints-credentials"])
         self.assertTrue(all(r["message"] and r["why"] for r in RULES))
 
 

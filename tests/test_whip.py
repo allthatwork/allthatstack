@@ -5,6 +5,7 @@ import datetime
 import http.server
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -14,6 +15,9 @@ import threading
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_exposures import fake_hindsight  # noqa: E402
+
 SCRIPT = os.path.join(os.path.dirname(HERE), "skills", "whip", "scripts", "whip.py")
 
 
@@ -31,7 +35,7 @@ class WhipTest(unittest.TestCase):
         self.db = sqlite3.connect(os.path.join(self.home, ".t3", "userdata", "statev2.sqlite"))
         self.db.executescript("""
             create table orchestration_v2_projection_threads (thread_id text primary key, title text,
-              archived_at text, deleted_at text, payload_json text);
+              archived_at text, deleted_at text, payload_json text, updated_at text);
             create table orchestration_v2_projection_runs (run_id text primary key, thread_id text,
               ordinal integer, status text, completed_at text, payload_json text);
             create table orchestration_v2_projection_messages (message_id text primary key, thread_id text,
@@ -46,8 +50,8 @@ class WhipTest(unittest.TestCase):
             p["lineage"] = {"parentThreadId": parent, "relationshipToParent": relation}
         if source:
             p["creationSource"] = source
-        self.db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?)",
-                        (tid, title, None, None, json.dumps(p)))
+        self.db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?,?)",
+                        (tid, title, None, None, json.dumps(p), ago(0)))
         self.db.execute("insert into orchestration_v2_projection_runs values (?,?,?,?,?,?)",
                         (tid + ":run1", tid, 1, status, ago(finished) if status in ("completed", "failed") else None,
                          json.dumps({"userMessageId": first_msg})))
@@ -233,6 +237,90 @@ class WhipTest(unittest.TestCase):
         self.assertIn("started a whip run (HTTP 202)", out)
         self.assertNotIn("tok123", out)
         self.assertEqual(calls[0]["path"], "/api/hooks/scheduled-task%3Aabc/tok123")
+
+    def test_finds_reports_of_exposed_credentials_in_any_thread(self):
+        self.thread("busy", "Busy", status="running", final="A process listing I ran printed the gateway's master key into this session.")
+        self.thread("sub", "Build #1", payload={"createdBy": "agent"}, parent="busy", source="mcp",
+                    final="Done.\n- **Secrets to rotate:** `pgrep -fl` printed APP_TOKEN=Zx9kQ2vLm7TpR4sWd8YbNc3Hf6J here.")
+        self.thread("clean", "Clean", final="The password was never printed, and nothing leaked. Done.", status="running")
+        self.thread("list-thread", "Exposed credentials", final="One open: the gateway's master key was exposed.",
+                    payload={"createdBy": "agent"})
+        self.thread("own", "Whip", final="The master key was exposed; nudged.")
+        self.thread("old", "Old", finished=60 * 30, final="I printed the master key.")
+        self.assertNotIn("Reports of exposed", self.run_whip("candidates"))  # not set up: off
+        fake_hindsight(self, self.home)
+        out = self.run_whip("candidates")
+        told = out.split("# Reports of exposed credentials", 1)[1]
+        self.assertIn("## Busy", told)
+        self.assertIn("- parent: `busy`", told)
+        self.assertIn("printed APP_TOKEN=[masked] here", told)
+        self.assertNotIn("Zx9kQ2", told)
+        for title in ("## Clean", "## Exposed credentials", "## Whip", "## Old"):
+            self.assertNotIn(title, told)
+        self.assertIn("2 reports to judge", out)
+
+    def test_a_judged_report_is_skipped_until_a_later_one(self):
+        fake_hindsight(self, self.home)
+        self.thread("busy", "Busy", status="running", final="My command printed the master key.")
+        upto = re.search(r"judge up to: `(.+?)`", self.run_whip("candidates")).group(1)
+        self.run_whip("record-report", "--thread", "busy", "--upto", upto, "--title", "Busy", "--verdict", "new", "--why", "printed it",
+                      "--exposure", "exposed-credential-x")
+        self.message("busy", "assistant", "I also printed the sandbox password.", 1)
+        self.db.commit()
+        self.assertIn("RESULT: nothing waiting", self.run_whip("candidates"))  # judged a moment ago
+        path = os.path.join(self.home, ".local", "state", "allthatstack", "whip.json")
+        with open(path) as f:
+            state = json.load(f)
+        state["reports"]["busy"]["at"] = ago(61)
+        with open(path, "w") as f:
+            json.dump(state, f)
+        out = self.run_whip("candidates")
+        self.assertIn("sandbox password", out)
+        self.assertNotIn("master key", out)
+
+    def test_gate_wakes_for_a_report_and_for_a_changed_list(self):
+        calls = self.webhook()
+        config = os.path.join(self.home, ".config", "allthatstack", "whip.json")
+        with open(config) as f:
+            url = json.load(f)["webhook_url"]
+        notes = fake_hindsight(self, self.home)
+        with open(config) as f:
+            both = dict(json.load(f), webhook_url=url)
+        with open(config, "w") as f:
+            json.dump(both, f)
+        self.assertIn("nothing waiting", self.run_whip("gate"))
+        self.thread("busy", "Busy", status="running", final="My command printed the master key.")
+        self.assertIn("1 waiting, started a whip run", self.run_whip("gate"))
+        self.run_whip("record-report", "--thread", "busy", "--upto", ago(0), "--verdict", "none", "--why", "x")
+        notes["e1"] = {"id": "m1", "document_id": "e1", "chunk_id": "0", "tags": ["exposure"],
+                       "text": "[machine: a | agent: b | project: c | 2026-12-21]\nExposed credential: A key\nExposure: open"}
+        self.assertIn("nothing waiting", self.run_whip("gate"))  # the thread it's posted to is on another machine
+        self.thread("list-thread", "Exposed credentials", payload={"createdBy": "agent"}, final="Nothing open.")
+        self.assertIn("1 waiting, started a whip run", self.run_whip("gate"))
+        self.assertIn("RESULT: the list of exposures to post", self.run_whip("candidates"))
+        self.assertEqual(len(calls), 2)
+
+    def test_the_list_thread_is_judged_only_when_the_user_wrote_last(self):
+        fake_hindsight(self, self.home)
+        self.thread("list-thread", "Exposed credentials", final="Two open. Want me to replace them?")
+        self.assertIn("## Exposed credentials", self.run_whip("candidates"))
+        self.db.execute("update orchestration_v2_projection_messages set payload_json = ? where role = 'user'",
+                        (json.dumps({"text": "[whip] post it", "createdBy": "agent"}),))
+        self.db.commit()
+        self.assertIn("RESULT: nothing waiting", self.run_whip("candidates"))
+
+    def test_gate_goes_on_when_hindsight_is_down(self):
+        self.webhook()
+        config = os.path.join(self.home, ".config", "allthatstack", "whip.json")
+        with open(config) as f:
+            both = dict(json.load(f), exposures={"hindsight": {"credentials": "~/none.json", "bank": "b"}, "thread": "list-thread"})
+        with open(config, "w") as f:
+            json.dump(both, f)
+        self.thread("list-thread", "Exposed credentials", payload={"createdBy": "agent"})
+        self.thread("waiting", "Waiting")
+        out = self.run_whip("gate")
+        self.assertIn("can't reach Hindsight", out)
+        self.assertIn("1 waiting, started a whip run", out)
 
     def test_launchd_job(self):
         sys.path.insert(0, os.path.dirname(SCRIPT))

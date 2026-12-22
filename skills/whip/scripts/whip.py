@@ -12,7 +12,11 @@
         since, whose parent is idle too (no run going, not settled, snoozed or archived). A
         subagent whose turn has ended never wakes by itself, even when it said a background job
         would wake it, and a parent busy with the user can miss that it stopped. Prints each with
-        its task, its final message and its parent's final message. Ends with RESULT: ...
+        its task, its final message and its parent's final message.
+        Then, when "exposures" is set up in ~/.config/allthatstack/whip.json (see exposures.py): the
+        messages in which any agent, working or not, seems to report that it printed a credential,
+        and whether the list of open exposures changed since the user last saw it.
+        Ends with RESULT: ...
     whip.py record --thread ID --run ID --title TITLE --verdict nudge|leave|wait --class CLASS
                    --why TEXT [--retry-after ISO] [--target ID]
         Record what the loop decided for that run, so the next pass skips it (a wait comes back
@@ -21,9 +25,13 @@
         counts against the target. Every verdict is logged to
         ~/.local/state/allthatstack/whip.log (one JSON line). The correction sweep reads the nudges
         from it each week and turns stops that repeat into checks.
+    whip.py record-report --thread ID --upto TIME --title TITLE --verdict new|known|none --why TEXT
+                          [--exposure ID]
+        Record what the loop decided about a thread's reports of an exposed credential, up to the
+        time the script printed, so the next pass skips those messages.
     whip.py gate
         The deterministic half that a timer runs (launchd: see install-gate). No model: when any
-        thread is waiting and no whip run is going, it calls the webhook of the enabled T3
+        thread is waiting (or there is a new report of an exposed credential) and no whip run is going, it calls the webhook of the enabled T3
         schedule titled "Whip" with a webhook trigger, which starts a whip run. It finds that
         webhook itself, locally: T3's server origin from ~/.t3/userdata/server-runtime.json, and
         the schedule's id and token from T3's database (never printed). "webhook_url" in
@@ -48,6 +56,8 @@ import sys
 import urllib.parse
 import urllib.request
 
+import exposures
+
 DB = "~/.t3/userdata/statev2.sqlite"
 CONFIG = "~/.config/allthatstack/whip.json"
 LABEL = "com.allthatstack.whip-gate"
@@ -59,12 +69,25 @@ LOG = "~/.local/state/allthatstack/whip.log"
 MAX_NUDGES_PER_DAY = 3
 # Why an agent stopped. A nudge names the class it fits; "other" when none does.
 CLASSES = ("asks-obvious-yes", "asks-what-it-knows", "didnt-check", "hands-work-back", "stopped-partway",
-           "waits-on-done", "leaves-work-open", "hit-limit", "subagent-stalled", "other")
+           "waits-on-done", "leaves-work-open", "hit-limit", "subagent-stalled", "exposed-credential", "other")
 # A subagent's final message that says work is still going ("A background waiter reports when both
 # finish"). Its turn has ended, so nothing will wake it: the script flags these for a closer look.
 STILL_GOING = re.compile(r"\b(in the background|background (job|task|waiter|run)s?|waiter|meanwhile|still running|"
                          r"(is|are) (now )?running|when (it|they|both|that|this|the \w+) (finish|finishes|complete|completes|lands?)|"
                          r"reports? (back )?when|wakes? (me |it )?(up )?when|waiting (on|for))\b", re.IGNORECASE)
+
+# A line that says a credential got out: a credential's name near a word for showing it. It only picks
+# what the loop reads; the loop decides. "Tokens" alone are usually a model's, so they need a kind.
+CREDENTIAL = (r"(?:\b(?:secrets?|credentials?|passwords?|passphrases?|api[- ]?keys?|private keys?|master keys?|sign-?ins?|log-?ins?"
+              r"|(?:oauth|access|refresh|session|bearer|auth|api|login|messaging|bot|setup)[- ]tokens?|keys? to replace)\b"
+              r"|\b[A-Z][A-Z0-9]*_(?:[A-Z0-9_]*_)?(?:KEY|TOKEN|SECRET|PASSWORD)S?\b"
+              r"|\b(?:gemini|google|openai|anthropic|claude|github|gateway|[a-z]+ai) (?:api )?keys?\b)")
+SHOWN = (r"\b(?:expos(?:ed?|es|ure)|leak(?:ed|s)?|print(?:ed|s)|echoed|dumped|caught|captured|showed up|shows up|appeared"
+         r"|ended up in|landed in|visible in|in plain ?text|to rotate|rotate (?:it|them|the)|should be (?:rotated|replaced))\b")
+REPORT = re.compile(r"%s.{0,160}%s|%s.{0,160}%s" % (CREDENTIAL, SHOWN, SHOWN, CREDENTIAL), re.IGNORECASE)
+# "never printed", "nothing leaked", "without printing it": the opposite.
+DENIED = re.compile(r"\b(?:never|not|n't|no|nothing|none|without|neither)\b.{0,60}?\b(?:print|leak|expos|echo|shown?\b|appear)", re.IGNORECASE)
+REPORT_PAUSE = 60  # minutes before a thread whose reports were judged is looked at again
 
 # The creationSource of a thread T3's delegate_task made. Native subagents ("provider") run inside
 # their parent's turn and report in it, so the parent's own final message already covers them.
@@ -87,6 +110,14 @@ def load_state():
             return json.load(f)
     except (OSError, ValueError):
         return {"runs": {}, "nudges": {}}
+
+
+def exposure_settings():
+    """The exposures settings. A broken file switches the feature off here; exposures.py says why."""
+    try:
+        return exposures.settings()
+    except exposures.Failed:
+        return None
 
 
 def save_state(state):
@@ -150,9 +181,63 @@ def subagents_of(db, thread_id, since):
     return out
 
 
+def report_lines(text):
+    """The sentences that seem to report an exposed credential, with anything that looks like one masked."""
+    out = []
+    for line in re.split(r"\n|(?<=[.!?])\s+(?=[A-Z*`-])", text):
+        if REPORT.search(line) and not DENIED.search(line):
+            out.append(" ".join(re.sub(r"(?<![\w/~.-])(?=[\w+/-]*\d)(?=[\w+/-]*[A-Za-z])[\w+/-]{20,}=*", "[masked]", line).split())[:600])
+    return out
+
+
+def reports(max_age_h, own_title):
+    """The threads whose agent wrote, in the last max_age_h hours, that a credential got out, and no
+    pass has judged those messages yet. Any thread counts, working, settled or a subagent's: the
+    report often comes halfway through a run, and only its author ever says it."""
+    cfg = exposure_settings()
+    if cfg is None:
+        return []
+    db, t, state = connect(), now(), load_state()
+    oldest, pause = iso(t - datetime.timedelta(hours=max_age_h)), iso(t - datetime.timedelta(minutes=REPORT_PAUSE))
+    out = []
+    for thread_id, title, payload in db.execute(
+            """select thread_id, title, payload_json from orchestration_v2_projection_threads
+            where updated_at >= ? and deleted_at is null""", (oldest,)).fetchall():
+        judged_before = state.get("reports", {}).get(thread_id, {})
+        if title == own_title or thread_id == cfg.get("thread") or (judged_before.get("at") or "") > pause:
+            continue
+        # One thread at a time, through the index on (thread_id, created_at): the database is big,
+        # and T3 is using it.
+        found, last = [], None
+        for at, message in db.execute(
+                """select created_at, payload_json from orchestration_v2_projection_messages
+                where thread_id = ? and created_at > ? and role = 'assistant' and streaming = 0
+                order by created_at""", (thread_id, max(oldest, judged_before.get("upto") or ""))):
+            lines = report_lines(json.loads(message).get("text") or "")
+            if lines:
+                found.append((at, lines))
+                last = at
+        if found:
+            out.append({"thread": thread_id, "title": title, "found": found, "upto": last,
+                        "parent": (json.loads(payload).get("lineage") or {}).get("parentThreadId")})
+    return out
+
+
+def list_to_post():
+    """True when the open exposures changed since the user last saw them and it's this machine's job
+    to post them: its T3 has the thread they go to."""
+    cfg = exposure_settings()
+    if not cfg or not cfg.get("thread"):
+        return False
+    if not connect().execute("select 1 from orchestration_v2_projection_threads where thread_id = ?", (cfg["thread"],)).fetchone():
+        return False
+    return exposures.changed(exposures.opened(cfg))
+
+
 def candidates(min_age, max_age_h, own_title, sub_min_age=15):
     """(threads waiting on the user, subagents that stopped while their parent is idle)."""
     db = connect()
+    list_thread = (exposure_settings() or {}).get("thread")
     t = now()
     newest, oldest = iso(t - datetime.timedelta(minutes=min_age)), iso(t - datetime.timedelta(hours=max_age_h))
     rows = db.execute(LATEST + """
@@ -191,6 +276,8 @@ def candidates(min_age, max_age_h, own_title, sub_min_age=15):
         if status == "failed" and not limit:
             continue  # a real failure needs a person, not a nudge
         asked = next((m[2] for m in msgs if m[0] == "user"), {})
+        if thread_id == list_thread and asked.get("createdBy") != "user":
+            continue  # it answered the whip with the list of exposures, and that waits on the user
         out.append({"thread": thread_id, "title": title, "run": run_id, "completed": completed_at,
                     "project": p.get("projectId"), "started_by": started_by, "nudges_24h": nudges_24h(state, thread_id, t),
                     "asked": asked.get("text") or "", "asked_by": asked.get("createdBy"), "final": final, "limit": limit,
@@ -309,12 +396,35 @@ def cmd_candidates(args):
             print()
             print("````text\n%s\n````" % c["parent_final"][-1500:].strip())
             print()
-    if not found and not subs:
-        print("RESULT: nothing waiting")
-    elif subs:
-        print("RESULT: %s and %s to judge" % (plural(len(found), "thread"), plural(len(subs), "subagent")))
+    told = reports(args.max_age, args.own_title)
+    if told:
+        print("# Reports of exposed credentials")
+        print()
+        for c in told:
+            print("## %s" % c["title"])
+            print()
+            print("- thread: `%s`" % c["thread"])
+            if c["parent"]:
+                print("- parent: `%s`" % c["parent"])
+            print("- judge up to: `%s`" % c["upto"])
+            for at, lines in c["found"][-8:]:
+                for line in lines[:4]:
+                    print("- %s: %s" % (at[:16], line))
+            print()
+    try:
+        post = list_to_post()
+    except exposures.Failed as e:
+        post = False
+        print("The list of exposures can't be read: %s" % e)
+        print()
+    if post:
+        print("# The list of open exposures changed: post it")
+        print()
+    parts = [plural(len(x), word) for x, word in ((found, "thread"), (subs, "subagent"), (told, "report")) if x]
+    if parts:
+        print("RESULT: %s to judge%s" % (" and ".join(parts), ", and the list of exposures to post" if post else ""))
     else:
-        print("RESULT: %s to judge" % plural(len(found), "thread"))
+        print("RESULT: %s" % ("the list of exposures to post" if post else "nothing waiting"))
 
 
 def cmd_record(args):
@@ -337,6 +447,18 @@ def cmd_record(args):
         if args.target and args.target != args.thread:
             entry["target"] = args.target
         f.write(json.dumps(entry) + "\n")
+    print("RESULT: recorded %s" % args.verdict)
+
+
+def cmd_record_report(args):
+    state, stamp = load_state(), iso(now())
+    state.setdefault("reports", {})[args.thread] = {"upto": args.upto, "at": stamp}
+    week = iso(now() - datetime.timedelta(days=7))
+    state["reports"] = {k: v for k, v in state["reports"].items() if v["at"] > week}
+    save_state(state)
+    with open(os.path.expanduser(LOG), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": stamp, "thread": args.thread, "title": args.title, "report": args.verdict,
+                            "exposure": args.exposure, "why": args.why}) + "\n")
     print("RESULT: recorded %s" % args.verdict)
 
 
@@ -363,7 +485,11 @@ def local_webhook(own_title):
 def cmd_gate(args):
     stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     found, subs = candidates(args.min_age, args.max_age, args.own_title, args.subagent_min_age)
-    found = found + subs
+    found = found + subs + reports(args.max_age, args.own_title)
+    try:
+        found += ["the list"] if list_to_post() else []
+    except exposures.Failed as e:
+        print("%s the list of exposures: %s" % (stamp, e))
     if not found:
         print("%s nothing waiting" % stamp)
         return 0
@@ -458,7 +584,16 @@ def main(argv=None):
     r.add_argument("--why", required=True)
     r.add_argument("--retry-after", help="for wait: an ISO time (UTC) after which the run is judged again")
     r.add_argument("--target", help="the thread the nudge went to, when it isn't --thread (a subagent's parent)")
+    p = sub.add_parser("record-report")
+    p.add_argument("--thread", required=True)
+    p.add_argument("--upto", required=True, help='the "judge up to" time the script printed')
+    p.add_argument("--title", default="")
+    p.add_argument("--verdict", choices=("new", "known", "none"), required=True)
+    p.add_argument("--exposure", help="the id of the exposure it's about")
+    p.add_argument("--why", required=True)
     args = ap.parse_args(argv)
+    if args.command == "record-report":
+        return cmd_record_report(args)
     if args.command == "candidates":
         return cmd_candidates(args)
     if args.command == "gate":
