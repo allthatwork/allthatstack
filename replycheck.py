@@ -18,7 +18,8 @@ Files:
 
     ~/.config/allthatstack/replycheck.json   your rules (replycheck.example.json shows the shape)
     ~/.local/state/allthatstack/replycheck.log         one JSON line per hit: time, harness,
-                                                       session, cwd, rule, line, sent_back
+                                                       session, cwd, rule, line, sent_back, and
+                                                       idle for a when_idle rule
     ~/.local/state/allthatstack/replycheck-errors.log  what went wrong, when something did
 
 The config holds "rules" (each with a name and either "patterns", regular expressions matched
@@ -27,12 +28,23 @@ optional "unless": patterns that clear a line, such as one that already says why
 with an optional "short_prompt" limit) and optional "skip_prompts": a reply to a prompt that matches one
 of them isn't checked, for prompts that come from another agent rather than a person.
 
+Two more options for a rule with patterns:
+
+    "last_line": true   match only the reply's real last line, code blocks and quotes included. A
+                        reply that stops at "Saving it:" hits; "The draft:" with a code block after
+                        it doesn't, because its last line is the end of the block.
+    "when_idle": true   for replies that wait on something: skip the rule while the harness says
+                        work is still running that will wake the agent. Claude Code lists it in
+                        background_tasks and session_crons, both empty when nothing is pending. A
+                        harness that doesn't send them can't be judged, so there the rule only logs
+                        the hit, with "idle": null, and never sends back.
+
 ALLTHATSTACK_STATE_DIR moves the two logs, and --config or ALLTHATSTACK_REPLYCHECK_CONFIG the rules.
 
 What it reads from the hook's JSON: the reply from last_assistant_message (Claude Code, Codex,
 the Pi extension), else the last assistant message in the transcript (transcript_path or
 transcriptPath: Claude Code, Codex and agy transcripts); the user's last prompt from prompt or
-lastUserInput, else the transcript. Needs Python 3.9 or later, nothing else.
+lastUserInput, else the transcript; running work from background_tasks and session_crons. Needs Python 3.9 or later, nothing else.
 
 How a send-back reaches each harness: Claude Code and Codex get {"decision": "block", "reason":
 ...} on stdout, and their stop_hook_active flag stops a second send-back in a row. agy gets
@@ -113,11 +125,17 @@ def load_config(path):
         if short is not None and not (isinstance(short, dict) and isinstance(short.get("words"), int)
                                       and isinstance(short.get("max_words"), int)):
             raise ConfigError("%s: rule %r: short_prompt needs words and max_words" % (path, name))
+        for option in ("last_line", "when_idle"):
+            if not isinstance(rule.get(option, False), bool):
+                raise ConfigError("%s: rule %r: %s must be true or false" % (path, name, option))
+        if rule.get("last_line") and last is not None:
+            raise ConfigError("%s: rule %r: use last_line or last_lines, not both" % (path, name))
         send_back = rule.get("send_back")
         if send_back is not None and not (isinstance(send_back, str) and send_back.strip()):
             raise ConfigError("%s: rule %r: send_back must be the message to send the agent" % (path, name))
         rules.append({"name": name, "patterns": compiled, "unless": unless, "last_lines": last, "max_words": max_words,
-                      "short_prompt": short, "send_back": send_back})
+                      "short_prompt": short, "send_back": send_back, "last_line": rule.get("last_line", False),
+                      "when_idle": rule.get("when_idle", False)})
     return rules, skip
 
 
@@ -142,16 +160,34 @@ def words(text):
     return len(re.findall(r"\S+", text or ""))
 
 
-def check(reply, rules, prompt=None):
-    """[(rule name, matching line)] for one reply."""
+def is_idle(event):
+    """Whether nothing is running that will wake the agent: True, False, or None when the harness
+    doesn't say."""
+    lists = [event.get("background_tasks"), event.get("session_crons")]
+    if any(isinstance(l, list) and l for l in lists):
+        return False
+    return True if all(isinstance(l, list) for l in lists) else None
+
+
+def check(reply, rules, prompt=None, idle=None):
+    """[(rule name, matching line)] for one reply. idle False (work is running) skips the when_idle
+    rules."""
     hits = []
     lines = prose_lines(reply)
+    real_last = [line.strip() for line in reply.splitlines() if line.strip()][-1:]
     for rule in rules:
+        if rule["when_idle"] and idle is False:
+            continue
         found = []
         if rule["patterns"]:
-            scope = lines[-rule["last_lines"]:] if rule["last_lines"] else lines
+            if rule["last_line"]:
+                scope = real_last
+            else:
+                scope = lines[-rule["last_lines"]:] if rule["last_lines"] else lines
             for line in scope:
-                said = QUOTED.sub(" ", line)
+                # The real last line is read as it stands: with its quoted end taken out,
+                # 'It now says: "Saved"' would look cut off at the colon.
+                said = line if rule["last_line"] else QUOTED.sub(" ", line)
                 if any(p.search(said) for p in rule["patterns"]) and not any(u.search(said) for u in rule["unless"]):
                     found.append(line)
                     if len(found) == MAX_HITS_PER_RULE:
@@ -296,15 +332,19 @@ def run_hook(raw, harness, config):
             return None
         if isinstance(prompt, str) and any(p.search(prompt) for p in skip):
             return None
-        hits = check(reply, rules, prompt if isinstance(prompt, str) else None)
-        message = send_back_message(hits, rules)
+        idle = is_idle(event)
+        hits = check(reply, rules, prompt if isinstance(prompt, str) else None, idle)
+        # A when_idle rule sends back only when the harness said nothing is running.
+        acting = [r["name"] for r in rules if r["send_back"] and (idle or not r["when_idle"])]
+        message = send_back_message([hit for hit in hits if hit[0] in acting], rules)
         again = (bool(event.get("stop_hook_active")) or bool(event.get("continuationActive"))
                  or event.get("terminationReason") not in (None, "NO_TOOL_CALL")
                  or (isinstance(prompt, str) and prompt.lstrip().startswith(MARKER)))
         sending = bool(message) and harness in SEND_BACK_HARNESSES and not again
+        waits = [r["name"] for r in rules if r["when_idle"]]
         for rule, line in hits:
-            log("replycheck.log", dict(base, time=now(), rule=rule, line=line[:500],
-                                       sent_back=sending and bool(next(r for r in rules if r["name"] == rule)["send_back"])))
+            record = dict(base, time=now(), rule=rule, line=line[:500], sent_back=sending and rule in acting)
+            log("replycheck.log", dict(record, idle=idle) if rule in waits else record)
         return answer(harness, message) if sending else None
     except Exception as e:  # nothing may break the turn: log it and let the agent stop
         try:

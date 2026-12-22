@@ -1,4 +1,5 @@
 {
+  "about": "Starting rules for replycheck.py. Two options need a word. last_line (see ends-mid-step) matches only the reply's real last line, code blocks included. when_idle (see unwoken-wait) skips the rule while the harness lists running work that will wake the agent; a harness that lists nothing only gets the hit logged, never a send-back. The two rules that use them only log: read a week of hits, then add send_back.",
   "skip_prompts": [
     "^\\[T3 Code: the agent in T3 thread"
   ],
@@ -79,6 +80,25 @@
         "\\byou (haven'?t|have not) (said go|agreed)\\b|\\byou asked me not to\\b|\\buntil you say\\b|\\bwait(s|ing)? (on|for) your go\\b"
       ],
       "send_back": "You listed work as still open. If it's agreed work you can do, do it now and report when it's finished. Keep only what is truly waiting on someone else, and say on what."
+    },
+    {
+      "name": "unwoken-wait",
+      "why": "The reply ends on a promise to come back later, and nothing is running that would wake the agent.",
+      "last_lines": 3,
+      "when_idle": true,
+      "patterns": [
+        "\\b(I'?ll|I will) (check|look|report|continue)\\b[^.]{0,80}\\b(when|once|as soon as|in \\d+ (minutes?|hours?))\\b",
+        "\\b(when|once|as soon as)\\b[^.]{0,80}\\b(finish(es)?|completes?|ends?)\\b[^.]{0,20},? I'?ll\\b"
+      ]
+    },
+    {
+      "name": "ends-mid-step",
+      "why": "The reply stops right before a step it announced, so the step never ran.",
+      "last_line": true,
+      "patterns": [
+        ":\\**\\s*$",
+        "(\\.\\.\\.|…)\\s*$"
+      ]
     }
   ]
 }

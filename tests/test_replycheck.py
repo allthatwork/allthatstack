@@ -279,7 +279,7 @@ class ReplyCheckTest(unittest.TestCase):
     def test_someone_elses_open_pr_isnt_open_work(self):
         for reply in ("It also kept the card worktree, whose PR #85 is still open.",
                       "Still open: image input, PRs #114/#115, which he says he's reviewing next.",
-                      "Still open, all waiting on others:",
+                      "Still open, all waiting on others:\n- the review",
                       "- **What's left:** 20 problems, mostly medium.",
                       "I haven't started it: it's new engine work and you haven't said go."):
             self.assertEqual(self.example_hits(reply), [], reply)
@@ -301,7 +301,65 @@ class ReplyCheckTest(unittest.TestCase):
 
     def test_example_rules_load(self):
         self.assertEqual([r["name"] for r in replycheck.load_rules(EXAMPLE)],
-                         ["asks-permission", "asks-what-it-knows", "hands-work-back", "long-reply", "leaves-work-open"])
+                         ["asks-permission", "asks-what-it-knows", "hands-work-back", "long-reply", "leaves-work-open",
+                          "unwoken-wait", "ends-mid-step"])
+
+    # when_idle: a reply that waits is only a mistake when nothing will wake the agent.
+    WAIT = "The export is building. I'll check it in 45 minutes."
+    IDLE = {"background_tasks": [], "session_crons": []}
+
+    def wait_config(self):
+        path = os.path.join(self.tmp, "wait.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"rules": [
+                {"name": "wait", "when_idle": True, "patterns": ["\\bI'll check\\b"], "send_back": "Finish it now."},
+                {"name": "ask", "patterns": ["\\bshould I\\b"], "send_back": "Do it."}]}, f)
+        return path
+
+    def test_wait_with_nothing_running_hits_and_sends_back(self):
+        out = self.hook_out(dict(self.IDLE, last_assistant_message=self.WAIT), config=self.wait_config())
+        self.assertEqual(out, {"decision": "block", "reason": "[replycheck] Finish it now."})
+        hit, = self.read("replycheck.log")
+        self.assertEqual((hit["rule"], hit["idle"], hit["sent_back"]), ("wait", True, True))
+
+    def test_the_same_wait_with_running_work_is_no_hit(self):
+        for running in ({"background_tasks": [{"id": "b1", "status": "running"}], "session_crons": []},
+                        {"background_tasks": [], "session_crons": [{"id": "c1"}]},
+                        {"background_tasks": [{"id": "b1", "status": "running"}]}):
+            self.assertIsNone(self.hook_out(dict(running, last_assistant_message=self.WAIT), config=self.wait_config()))
+        self.assertEqual(self.read("replycheck.log"), [])
+
+    def test_wait_only_logs_when_the_harness_says_nothing_about_running_work(self):
+        events = [{}, {"background_tasks": []}, {"background_tasks": None, "session_crons": None}]
+        for harness, event in zip(("codex", "agy", "pi"), events):
+            self.assertIsNone(self.hook_out(dict(event, last_assistant_message=self.WAIT), harness, self.wait_config()))
+        log = self.read("replycheck.log")
+        self.assertEqual([(hit["rule"], hit["idle"], hit["sent_back"]) for hit in log], [("wait", None, False)] * 3)
+
+    def test_unknown_running_work_doesnt_hold_back_other_rules(self):
+        out = self.hook_out({"last_assistant_message": self.WAIT + " Should I push it?"}, config=self.wait_config())
+        self.assertEqual(out["reason"], "[replycheck] Do it.")
+        log = {hit["rule"]: hit for hit in self.read("replycheck.log")}
+        self.assertEqual((log["wait"]["sent_back"], log["ask"]["sent_back"]), (False, True))
+        self.assertNotIn("idle", log["ask"])
+
+    # last_line: the reply's real last line, code blocks included.
+    def test_a_last_line_ending_in_a_colon_hits(self):
+        for reply in ("The note is ready, saving it:", "Done with the first half.\n\n**Saving it:**\n", "Reading the file..."):
+            self.assertEqual(self.example_hits(reply), ["ends-mid-step"], reply)
+
+    def test_a_colon_before_a_code_block_is_fine(self):
+        self.assertEqual(self.example_hits("Updated draft:\n\n```\nHello there, thanks for the report.\n```"), [])
+        self.assertEqual(self.example_hits('The heading now says: "Saved"'), [])
+        self.assertEqual(self.example_hits("Three steps:\n- one\n- two"), [])
+
+    def test_bad_option_values_are_config_errors(self):
+        for extra in ({"when_idle": "yes"}, {"last_line": 1}, {"last_line": True, "last_lines": 3}):
+            bad = os.path.join(self.tmp, "bad.json")
+            with open(bad, "w") as f:
+                json.dump({"rules": [dict({"name": "x", "patterns": ["a"]}, **extra)]}, f)
+            with self.assertRaises(replycheck.ConfigError):
+                replycheck.load_rules(bad)
 
 
 if __name__ == "__main__":

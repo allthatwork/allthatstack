@@ -98,7 +98,14 @@ Then run the tests: `python3 -m unittest discover -s tests`. They run the sync a
 
 `replycheck.py` is an end-of-turn hook that reads an agent's final reply, matches it against your rules and logs each hit. A rule can also send the agent back: give it a `send_back` message, and when the rule hits, the hook tells the harness not to stop yet and hands the agent that message ("You ended by asking whether to do the next step. If the answer is plainly yes, do it now…"). It sends back once per turn at most: never on a turn a send-back started (Claude Code's and Codex's `stop_hook_active`, agy's `continuationActive`, and a `[replycheck]` marker on the message itself). Rules without `send_back` only log. It never changes the reply, and a broken rule file only goes to its error log, letting the agent stop. Start with logging only, look at what each rule catches, and add `send_back` to the rules that are right.
 
-Your rules live in `~/.config/allthatstack/replycheck.json`, outside this repo. [`replycheck.example.json`](replycheck.example.json) is a starting point with five rules: a reply that ends by asking whether to do an obvious next step, one that asks a question it already has the answer to, one that hands the user a command or a step to do, one that runs long, and one that lists work as still open or queued. All but the long-reply rule send the agent back. A rule has a `name`, an optional `send_back` message, and either `patterns` (regular expressions, case-insensitive, matched line by line outside code blocks, quoted text and inline code, optionally only in the `last_lines`, and with optional `unless` patterns that clear a line, such as one that already says why it's the user's call) or `max_words`, with an optional `short_prompt` limit for replies to short questions. `skip_prompts` leaves out replies to prompts that match, for prompts written by another agent rather than a person.
+Your rules live in `~/.config/allthatstack/replycheck.json`, outside this repo. [`replycheck.example.json`](replycheck.example.json) is a starting point with seven rules: a reply that ends by asking whether to do an obvious next step, one that asks a question it already has the answer to, one that hands the user a command or a step to do, one that runs long, one that lists work as still open or queued, one that ends on a wait nothing will wake, and one that stops right before a step it announced. The long-reply rule and the last two only log. A rule has a `name`, an optional `send_back` message, and either `patterns` (regular expressions, case-insensitive, matched line by line outside code blocks, quoted text and inline code, optionally only in the `last_lines`, and with optional `unless` patterns that clear a line, such as one that already says why it's the user's call) or `max_words`, with an optional `short_prompt` limit for replies to short questions. `skip_prompts` leaves out replies to prompts that match, for prompts written by another agent rather than a person.
+
+Two more options for a rule with patterns:
+
+- `"last_line": true` matches only the reply's real last line, code blocks included. "Saving it:" as the last line hits; "Updated draft:" with the draft in a code block after it doesn't.
+- `"when_idle": true` is for replies that wait on something ("I'll check it in 45 minutes"). The rule is skipped while the harness lists running work that will wake the agent, which Claude Code does in `background_tasks` and `session_crons`. Codex, agy and Pi don't say, so there the hit is logged with `"idle": null` and the agent is never sent back.
+
+To try a rule before it acts, leave `send_back` out and give it `"trial_until": "<date>"` and `"send_back_later": "<the message>"`. The hook ignores both and only logs. The weekly [correction sweep](#corrections-become-checks-enforced-by-and-the-sweep) picks the rule up once that date has come, reads its hits and asks you whether it should start sending back.
 
 ```sh
 mkdir -p ~/.config/allthatstack
@@ -107,7 +114,7 @@ cp ~/.agents/sources/allthatstack/replycheck.example.json ~/.config/allthatstack
 ~/.agents/sources/allthatstack/replycheck.py report                                # hits per rule, last 7 days
 ```
 
-Hits go to `~/.local/state/allthatstack/replycheck.log`, one JSON line each: time, harness, session, folder, rule, the matching line and whether the agent was sent back.
+Hits go to `~/.local/state/allthatstack/replycheck.log`, one JSON line each: time, harness, session, folder, rule, the matching line and whether the agent was sent back (plus `idle` for a `when_idle` rule).
 
 Wiring it into each harness (the `|| true` keeps a missing clone from ever stopping a turn):
 
