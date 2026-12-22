@@ -1,0 +1,73 @@
+{
+  "about": "Starting rules for commandcheck.py; the script's header explains each option. The host names, the stack rule's way out and the password store are placeholders: change them to yours.",
+  "rules": [
+    {
+      "name": "self-matching-wait",
+      "why": "The remote shell that runs the loop has the pattern on its own command line, so pgrep -f always finds it and the wait never ends. A script fed to bash -s doesn't.",
+      "ssh_host": ".*",
+      "patterns": [
+        "(?:^|[;&|(]|\\b(?:do|then|else)\\s|-c\\s+['\\\"])\\s*(?:while|until)\\b(?:(?!\\bdo\\b)[^\\n])*?\\bpgrep\\s+(?:-\\S+\\s+)*-(?:-full\\b|\\w*f)",
+        "\\bdo\\b(?:(?![;&|\\n]\\s*done\\b)[\\s\\S])*?\\bpgrep\\s+(?:-\\S+\\s+)*-(?:-full\\b|\\w*f)[^;|&\\n]*(?:&>\\S+\\s*)?(?:\\|\\||&&)\\s*break\\b"
+      ],
+      "unless": [
+        "\\bpgrep\\b[^;|&\\n]*\\[[^\\]]\\]",
+        "\\A(?:sudo\\s+)?(?:ba|z)?sh(?:\\s+-\\w+)*\\s*$"
+      ],
+      "message": "pgrep -f over ssh matches its own command line, so this never ends. Wait on a pid, a marker line or an exit status."
+    },
+    {
+      "name": "foreground-wait",
+      "why": "The user can't talk to an agent that sits in a wait.",
+      "patterns": [
+        "(?:^|[;&|(\\n'\\\"`]|\\b(?:do|then|else|sudo|exec|time)\\s|\\btimeout\\s+\\S+\\s)\\s*(?:while|until)\\b(?:(?![;&|\\n]\\s*done\\b)[\\s\\S])*?\\bdo\\b(?:(?![;&|\\n]\\s*done\\b)[\\s\\S])*?\\bsleep\\s(?:(?![;&|\\n]\\s*done\\b)[\\s\\S])*?[;&|\\n]\\s*done\\b(?!(?:['\\\"\\\\)}\\s]|\\d?>+\\s*[^\\s&;|]+|\\d?>+&\\d|<\\s*[^\\s&;|]+)*&(?![&>]))",
+        "(?:^|[;&|(\\n'\\\"`]|\\b(?:do|then|else|sudo|exec|time)\\s|\\btimeout\\s+\\S+\\s)\\s*sleep\\s+(?:0*(?:[6-9]\\d|[1-9]\\d{2,})(?:\\.\\d+)?s?|(?:\\d*\\.)?\\d*[1-9]\\d*(?:\\.\\d+)?[mhd])(?![\\w.])(?!(?:['\\\"\\\\)}\\s]|\\d?>+\\s*[^\\s&;|]+|\\d?>+&\\d|<\\s*[^\\s&;|]+)*&(?![&>]))(?![^()\\n]*\\)\\s*&(?!&))(?!(?:(?![;&|\\n]\\s*done\\b)[\\s\\S])*?[;&|\\n]\\s*done\\b(?:['\\\"\\\\)}\\s]|\\d?>+\\s*[^\\s&;|]+|\\d?>+&\\d|<\\s*[^\\s&;|]+)*&(?![&>]))"
+      ],
+      "skip_background": true,
+      "skip_subagents": true,
+      "max_timeout_ms": 60000,
+      "message": "This blocks the conversation. Run it with run_in_background: true, which wakes you when it ends, then answer the user."
+    },
+    {
+      "name": "stack-over-ssh",
+      "why": "Containers changed by hand drift from their stack file and break the next redeploy.",
+      "ssh_host": "server(\\..+)?",
+      "patterns": [
+        "\\bdocker[ -]compose\\b(\\s+-{1,2}[\\w-]+([= ]\\S+)?)*\\s+(up|down|restart|stop|rm)\\b",
+        "\\bdocker\\s+(container\\s+)?restart\\b"
+      ],
+      "unless": [
+        "\\bcd /opt/proxy\\s*&&\\s*(sudo\\s+)?docker[ -]compose\\b"
+      ],
+      "message": "The stack manager owns these containers. Change the stack file and redeploy it there."
+    },
+    {
+      "name": "mac-dialog-over-ssh",
+      "why": "Asking another Mac's apps a question over ssh puts a permission dialog on its screen.",
+      "ssh_host": ".*",
+      "patterns": [
+        "(^|[;&|(\\n'\\\"`]|\\b(do|then|if|sudo|env|exec)\\s)\\s*(/usr/bin/)?osascript\\b",
+        "\\bSystem Events\\b",
+        "\\btell application\\b"
+      ],
+      "message": "This opens a permission dialog on the other Mac. Use a command-line check, such as pgrep -x Terminal."
+    },
+    {
+      "name": "password-from-vault",
+      "why": "Asks the user for a password the agents' vault already has.",
+      "tool": "(mcp__)?t3[-_]code\\W*_*request_secret",
+      "fields": [
+        "label",
+        "reason"
+      ],
+      "patterns": [
+        "\\bsudo\\b",
+        "\\blog-?in password\\b"
+      ],
+      "unless": [
+        "\\bvault\\b[^\\n]{0,80}\\b(fail(s|ed)?|refused|wrong)\\b",
+        "\\bdifferent password\\b"
+      ],
+      "message": "Agents have this one: read it from the vault."
+    }
+  ]
+}

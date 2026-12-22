@@ -125,6 +125,34 @@ Wiring it into each harness (the `|| true` keeps a missing clone from ever stopp
 
 Each harness gets the send-back in its own form: `{"decision": "block", "reason": …}` for Claude Code and Codex (the reason becomes the agent's next prompt), `{"decision": "continue", "reason": …}` for agy (only when the turn ended normally), and a follow-up user message for Pi.
 
+## The command check
+
+Some mistakes happen in a command, before any reply is written. `commandcheck.py` is a hook that runs before a tool call. It matches the call against your rules and refuses it on a hit, with a message that tells the agent what to do instead: run that wait in the background, change the stack file instead of the container. A rule can be right from the first day, so there is no logging phase, but every message has to name a way out. Everything else runs. A broken rule file, input the script doesn't know, or a check that takes over two seconds only goes to its error log.
+
+Your rules live in `~/.config/allthatstack/commandcheck.json`, outside this repo. [`commandcheck.example.json`](commandcheck.example.json) is a starting point with five rules: a wait in the foreground, a container changed over ssh that a stack manager owns, a `pgrep -f` wait over ssh that finds itself, an AppleScript over ssh that opens a dialog on the other Mac, and asking the user for a password the vault has. Its host names, paths and vault wording are placeholders.
+
+```sh
+cp ~/.agents/sources/allthatstack/commandcheck.example.json ~/.config/allthatstack/commandcheck.json
+python3 ~/.agents/sources/allthatstack/commandcheck.py check "sleep 240; tail build.log"   # what would happen
+python3 ~/.agents/sources/allthatstack/commandcheck.py report                              # refusals per rule, last 7 days
+```
+
+To add a rule, add an entry to `rules` with a `name`, a `message` and `patterns` (regular expressions, case-insensitive). Optional:
+
+- `unless`: patterns that let the call through.
+- `tool`: a pattern for the whole tool name, `Bash` when left out, and `fields`: which of the tool's inputs to read, `command` when left out.
+- `ssh_host`: a pattern for a host name. The rule then sees only what the command runs on that host over ssh, with the quotes taken off, never the local part.
+- `skip_background`, `skip_subagents` and `max_timeout_ms`: let through a call in the background, a call from a subagent, or one whose own timeout is that short.
+
+The text of a heredoc is left out unless a shell or ssh runs it, so writing a script or a commit message isn't mistaken for running it. Before a rule goes live, try it with `check` on the command it should refuse and on ordinary ones that look like it.
+
+Refusals go to `~/.local/state/allthatstack/commandcheck.log`, one JSON line each: time, harness, session, folder, rule and the text that matched.
+
+Wiring it in (the `|| true` keeps a missing clone from ever stopping a command):
+
+- **Claude Code**: a `PreToolUse` hook in `~/.claude/settings.json` with the matcher `Bash|mcp__t3-code__request_secret` (the tools your rules name): `/usr/bin/python3 "$HOME/.agents/sources/allthatstack/commandcheck.py" hook --harness claude-code || true`.
+- **Codex**: the same command with `--harness codex`, as a `PreToolUse` hook in `~/.codex/hooks.json`. Trust it once in Codex. Codex doesn't say whether a call runs in the background, so rules with `skip_background` don't apply there.
+
 ## The whip (T3 Code)
 
 A send-back catches the replies a pattern can recognize, the moment the turn ends. Some stops need judgment: the agent quit partway through a plan, or is waiting on a job that has already finished, or ended on a question whose answer is in the thread. And a run that died on a usage limit ends without any reply to check. In [T3 Code](https://github.com/pingdotgg/t3code), the [`whip`](skills/whip/SKILL.md) skill covers those. It lists the threads that finished a turn nobody has answered, judges each one, sends a short `[whip]` nudge where the stop had no good reason (or "continue" once a usage limit has reset), and leaves real decisions alone. It also watches subagents (threads made with T3's `delegate_task`): one whose turn ended while its parent sat idle never wakes by itself, even when it said a background job would wake it, so the whip tells the parent. Each thread gets at most 3 nudges a day, and every verdict goes to `~/.local/state/allthatstack/whip.log`, where the correction sweep picks up the nudges. Without T3 there is nothing to sweep: the reply check's send-back is the whole loop.

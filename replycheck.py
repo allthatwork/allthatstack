@@ -354,8 +354,8 @@ def run_hook(raw, harness, config):
         return None
 
 
-def report(days):
-    path = os.path.join(state_dir(), "replycheck.log")
+def report(days, name="replycheck.log"):
+    path = os.path.join(state_dir(), name)
     since = datetime.datetime.now().astimezone() - datetime.timedelta(days=days)
     counts, sessions = {}, {}
     if os.path.exists(path):
