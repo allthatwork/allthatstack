@@ -6,7 +6,8 @@
 //   node t3-schedule.mjs --project <project title or id> [--provider claudeAgent]
 //                        [--model claude-opus-5-6] [--effort high] [--dry-run]
 //
-// With --title, --prompt and --at it creates any other timed task, each run in a new thread:
+// With --title, --prompt and --at it creates any other timed task. Its runs share one thread too,
+// so a daily task is one row in the sidebar and not one per day:
 //
 //   node t3-schedule.mjs --project <project> --title "Upstream review, Mondays 07:15"
 //                        --prompt "Run the weekly upstream review: ..." --at 07:15 [--weekdays 1]
@@ -70,7 +71,7 @@ const projects = query(
 );
 if (projects.length !== 1) done(`RESULT: failed (${projects.length} T3 projects match ${JSON.stringify(project)})`, 1);
 const existing = query(
-	`select task_id, schedule_json, thread_mode from scheduled_tasks where title = ${quote(TITLE)} ` +
+	`select task_id from scheduled_tasks where title = ${quote(TITLE)} ` +
 		`and project_id = ${quote(projects[0].project_id)} order by updated_at desc limit 1`,
 )[0];
 
@@ -81,7 +82,7 @@ const payload = {
 	enabled: true,
 	schedule,
 	projectId: projects[0].project_id,
-	threadMode: at ? "new_thread" : "fresh_session",
+	threadMode: "fresh_session",
 	workspaceStrategy: { type: "root" },
 	modelSelection: {
 		instanceId: opt("provider", "claudeAgent"),

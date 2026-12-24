@@ -159,14 +159,22 @@ Wiring it in (the `|| true` keeps a missing clone from ever stopping a command):
 
 A send-back catches the replies a pattern can recognize, the moment the turn ends. Some stops need judgment: the agent quit partway through a plan, or is waiting on a job that has already finished, or ended on a question whose answer is in the thread. And a run that died on a usage limit ends without any reply to check. In [T3 Code](https://github.com/pingdotgg/t3code), the [`whip`](skills/whip/SKILL.md) skill covers those. It lists the threads that finished a turn nobody has answered, judges each one, sends a short `[whip]` nudge where the stop had no good reason (or "continue" once a usage limit has reset), and leaves real decisions alone. It also watches subagents (threads made with T3's `delegate_task`): one whose turn ended while its parent sat idle never wakes by itself, even when it said a background job would wake it, so the whip tells the parent. Each thread gets at most 3 nudges a day, and every verdict goes to `~/.local/state/allthatstack/whip.log`, where the correction sweep picks up the nudges. Without T3 there is nothing to sweep: the reply check's send-back is the whole loop.
 
-T3's scheduled tasks always start an agent, so a plain 15-minute schedule would wake a model 96 times a day, mostly to find nothing. Instead the timer is a launchd job that runs the script, with no model: `whip.py gate` reads T3's local database (read-only) and calls a T3 webhook only when a thread is waiting and no whip run is already going. Quiet hours cost nothing. Set it up on each Mac that runs T3:
+T3's scheduled tasks always start an agent, so a plain 15-minute schedule would wake a model 96 times a day, mostly to find nothing. Instead the timer is a launchd job that runs the script, with no model: `whip.py gate` reads T3's local database (read-only) and calls a T3 webhook only when a thread is waiting and no whip run is already going. Quiet hours cost nothing. Set it up on one Mac that is always on:
 
 1. `node ~/.agents/skills/whip/scripts/t3-schedule.mjs --project <your T3 project>` creates the T3 scheduled task the gate calls: titled `Whip`, webhook trigger, runs sharing one thread with a fresh session each, in the project folder rather than a new worktree, on `--model` (default `claude-opus-5-6`) at `--effort` (default `high`). Running it again updates the task in place; `--dry-run` shows what it would send. It uses T3's own local RPC (`scheduledTasks.upsert`, the call the Settings screen makes) with a short-lived session from T3's CLI, because the `schedule_task` MCP tool can't set the workspace or the model. You can also create the task by hand in T3's settings with those values.
 2. `python3 ~/.agents/skills/whip/scripts/whip.py install-gate` installs the launchd job (`com.allthatstack.whip-gate`, every 15 minutes). Its log is `~/.local/state/allthatstack/whip-gate.log`, one line per pass. `uninstall-gate` removes it.
 
 There's nothing to copy: T3 serves every webhook schedule locally at `<its origin>/api/hooks/<task id>/<token>`, and the gate finds the origin in `~/.t3/userdata/server-runtime.json` and the schedule's id and token in T3's database, without printing the token. To use another URL (say, T3 Connect's), put `{"webhook_url": "..."}` in `~/.config/allthatstack/whip.json`.
 
-Each Mac's job sees only that Mac's threads, since each T3 keeps its own database. To have one machine's correction sweep read every Mac's whip log, list them in its settings as `"whip_logs": ["~/.local/state/allthatstack/whip.log", "ssh:<other-mac>:~/.local/state/allthatstack/whip.log"]`.
+Each T3 keeps its own database, so to cover your other machines too, list them in the same file:
+
+```json
+{"also": [{"name": "laptop", "ssh": "<ssh host>", "environment": "<its T3 environment id>"}]}
+```
+
+The gate and the whip then look there over ssh as well, and nudges go through T3's link to that machine, so there is one Whip thread for all of them. Each needs this skill in the same place, ssh without a password, and a T3 link from the first Mac (`t3_environment_links` shows the id). Don't install the gate there. A machine that's asleep is left for a later run. If you'd rather have a separate whip per Mac, do the two steps above on each and leave `also` out.
+
+The whip's state and log stay on the machine the threads are on. To have one machine's correction sweep read every Mac's whip log, list them in its settings as `"whip_logs": ["~/.local/state/allthatstack/whip.log", "ssh:<other-mac>:~/.local/state/allthatstack/whip.log"]`.
 
 ### Exposed credentials
 
@@ -219,7 +227,7 @@ cp ~/.agents/skills/upstream-review/upstream-review.example.json ~/.config/allth
 python3 ~/.agents/skills/upstream-review/scripts/upstream-review.py list
 ```
 
-In T3 Code, the same script that creates the whip's schedule creates a timed one, in the project folder and on the model you name:
+In T3 Code, the same script that creates the whip's schedule creates a timed one, in the project folder and on the model you name. Its runs share one thread, each in a fresh session:
 
 ```sh
 node ~/.agents/skills/whip/scripts/t3-schedule.mjs --project <your T3 project> --title "Upstream review, Mondays 07:15" --at 07:15 --weekdays 1 \

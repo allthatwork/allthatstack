@@ -41,6 +41,7 @@ class WhipTest(unittest.TestCase):
             create table orchestration_v2_projection_messages (message_id text primary key, thread_id text,
               role text, streaming integer, created_at text, payload_json text);""")
         self.n = 0
+        self.env = {}
 
     def thread(self, tid, title, payload=None, status="completed", finished=30, last="assistant",
                final="Built it. Want me to deploy it?", first_msg="user-message:1", parent=None, source=None,
@@ -68,7 +69,7 @@ class WhipTest(unittest.TestCase):
                          json.dumps({"text": text, "createdBy": "user" if role == "user" else "agent"})))
 
     def run_whip(self, *args):
-        r = subprocess.run([sys.executable, SCRIPT] + list(args), env=dict(os.environ, HOME=self.home),
+        r = subprocess.run([sys.executable, SCRIPT] + list(args), env=dict(os.environ, HOME=self.home, **self.env),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(r.stderr, "")
         return r.stdout
@@ -321,6 +322,79 @@ class WhipTest(unittest.TestCase):
         out = self.run_whip("gate")
         self.assertIn("can't reach Hindsight", out)
         self.assertIn("1 waiting, started a whip run", out)
+
+    def other_machine(self, ssh_fails=False):
+        """A second home folder with its own T3 database, reached through a fake ssh."""
+        there = WhipTest("test_launchd_job")
+        there.setUp()
+        self.addCleanup(there.doCleanups)
+        skills = os.path.join(there.home, ".agents", "skills")
+        os.makedirs(skills)
+        os.symlink(os.path.dirname(os.path.dirname(SCRIPT)), os.path.join(skills, "whip"))
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "ssh"), "w") as f:
+            f.write("#!/bin/sh\n" + ("echo 'ssh: connect: timed out' >&2; exit 255\n" if ssh_fails else
+                    'for last; do :; done\nHOME="%s" exec sh -c "$last"\n' % there.home))
+        os.chmod(os.path.join(bin_dir, "ssh"), 0o755)
+        self.env = {"PATH": bin_dir + os.pathsep + os.environ["PATH"]}
+        path = os.path.join(self.home, ".config", "allthatstack", "whip.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        cfg = {}
+        if os.path.exists(path):
+            with open(path) as f:
+                cfg = json.load(f)
+        cfg["also"] = [{"name": "laptop", "ssh": "me@laptop-host", "environment": "env-2"}]
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+        return there
+
+    def test_one_whip_covers_another_machine(self):
+        there = self.other_machine()
+        self.assertIn("RESULT: nothing waiting", self.run_whip("candidates"))
+        there.thread("far", "Far thread")
+        out = self.run_whip("candidates")
+        self.assertIn("# On laptop", out)
+        self.assertIn("`environmentId: env-2`", out)
+        self.assertIn("## Far thread", out)
+        self.assertEqual(out.count("RESULT:"), 1)
+        self.assertIn("RESULT: on laptop: 1 thread to judge", out)
+        self.assertIn("RESULT: nothing waiting", self.run_whip("candidates", "--local"))
+        self.thread("near", "Near thread")
+        self.assertIn("RESULT: 1 thread to judge; on laptop: 1 thread to judge", self.run_whip("candidates"))
+        # The verdict is kept where the thread is, with its text intact.
+        why = "-- it's \"done\"; $HOME `date`"
+        out = self.run_whip("record", "--on", "laptop", "--thread", "far", "--run", "far:run1", "--title", "Far thread",
+                            "--verdict", "nudge", "--class", "asks-obvious-yes", "--why=" + why)
+        self.assertIn("RESULT: recorded nudge on laptop", out)
+        log = os.path.join(".local", "state", "allthatstack", "whip.log")
+        self.assertFalse(os.path.exists(os.path.join(self.home, log)))
+        with open(os.path.join(there.home, log)) as f:
+            entry = json.loads(f.read())
+        self.assertEqual((entry["why"], entry["class"]), (why, "asks-obvious-yes"))
+        self.assertIn("RESULT: 1 thread to judge\n", self.run_whip("candidates"))
+        self.assertIn("failed (no machine named 'desktop'", self.run_whip("record", "--on", "desktop", "--thread", "x", "--run", "y",
+                                                                         "--verdict", "leave", "--why", "z"))
+
+    def test_gate_counts_another_machine(self):
+        calls = self.webhook()
+        there = self.other_machine()
+        self.assertIn("nothing waiting", self.run_whip("gate"))
+        there.thread("far", "Far thread")
+        self.assertIn("1 waiting, started a whip run", self.run_whip("gate"))
+        self.assertEqual(calls, [{"source": "whip-gate", "waiting": 1}])
+
+    def test_a_machine_asleep_is_left_for_later(self):
+        calls = self.webhook()
+        self.other_machine(ssh_fails=True)
+        out = self.run_whip("candidates")
+        self.assertIn("laptop: can't be reached", out)
+        self.assertIn("RESULT: nothing waiting", out)
+        self.thread("near", "Near thread")
+        out = self.run_whip("gate")
+        self.assertIn("laptop: can't be reached", out)
+        self.assertIn("1 waiting, started a whip run", out)
+        self.assertEqual(len(calls), 1)
 
     def test_launchd_job(self):
         sys.path.insert(0, os.path.dirname(SCRIPT))

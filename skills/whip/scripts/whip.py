@@ -16,6 +16,8 @@
         Then, when "exposures" is set up in ~/.config/allthatstack/whip.json (see exposures.py): the
         messages in which any agent, working or not, seems to report that it printed a credential,
         and whether the list of open exposures changed since the user last saw it.
+        Last, the same for every other machine named in "also" in ~/.config/allthatstack/whip.json
+        (see Other machines below), each under its own heading. --local leaves those out.
         Ends with RESULT: ...
     whip.py record --thread ID --run ID --title TITLE --verdict nudge|leave|wait --class CLASS
                    --why TEXT [--retry-after ISO] [--target ID]
@@ -36,10 +38,22 @@
         webhook itself, locally: T3's server origin from ~/.t3/userdata/server-runtime.json, and
         the schedule's id and token from T3's database (never printed). "webhook_url" in
         ~/.config/allthatstack/whip.json overrides that. Prints one line and nothing else.
+        It counts what waits on the other machines too. --count only prints that number for this
+        machine and calls nothing; it's what the gate asks the others for.
     whip.py install-gate [--every SECONDS] | uninstall-gate
         Install (or remove) the macOS launchd job that runs the gate every 15 minutes, as
         ~/Library/LaunchAgents/com.allthatstack.whip-gate.plist, logging to
         ~/.local/state/allthatstack/whip-gate.log.
+
+Other machines: one whip can cover several machines that run T3 Code, so they share one Whip thread.
+On the machine that runs the gate, list the others in ~/.config/allthatstack/whip.json:
+
+    {"also": [{"name": "laptop", "ssh": "<ssh host>", "environment": "<its T3 environment id>"}]}
+
+They need this skill in the same place, ssh without a password, and a T3 link (t3_environment_links
+shows the id). The script runs itself there over ssh, so each machine keeps its own state and log:
+record a verdict about one of its threads with --on NAME. One that's asleep is left for a later run.
+Don't install the gate on them.
 
 It reads T3 Code's local state database read-only and never writes to it. Sending the nudge is
 the agent's job (t3_thread_send), not this script's.
@@ -50,6 +64,8 @@ import datetime
 import json
 import os
 import re
+import shlex
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -118,6 +134,33 @@ def exposure_settings():
         return exposures.settings()
     except exposures.Failed:
         return None
+
+
+def other_machines():
+    """The machines in "also", without this one (they can all share one settings file)."""
+    try:
+        with open(os.path.expanduser(CONFIG), encoding="utf-8") as f:
+            also = json.load(f).get("also") or []
+    except (OSError, ValueError):
+        return []
+    here = socket.gethostname().split(".")[0].lower()
+    return [m for m in also if m["ssh"].split("@")[-1].split(".")[0].lower() != here]
+
+
+def run_there(machine, *args):
+    """Run this script on another machine. Returns (its output, None) or (None, why it failed)."""
+    command = "/usr/bin/python3 ~/.agents/skills/whip/scripts/whip.py " + " ".join(shlex.quote(str(a)) for a in args)
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", machine["ssh"], command],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, type(e).__name__
+    if r.returncode == 255:  # ssh's own failure: asleep, off, or no way in
+        return None, "can't be reached"
+    if r.returncode:
+        return None, "whip.py failed there: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:200]
+    return r.stdout, None
 
 
 def save_state(state):
@@ -421,10 +464,30 @@ def cmd_candidates(args):
         print("# The list of open exposures changed: post it")
         print()
     parts = [plural(len(x), word) for x, word in ((found, "thread"), (subs, "subagent"), (told, "report")) if x]
+    results = []
     if parts:
-        print("RESULT: %s to judge%s" % (" and ".join(parts), ", and the list of exposures to post" if post else ""))
-    else:
-        print("RESULT: %s" % ("the list of exposures to post" if post else "nothing waiting"))
+        results.append("%s to judge%s" % (" and ".join(parts), ", and the list of exposures to post" if post else ""))
+    elif post:
+        results.append("the list of exposures to post")
+    for m in [] if args.local else other_machines():
+        out, failed = run_there(m, "candidates", "--local", "--min-age", args.min_age, "--max-age", args.max_age,
+                                "--subagent-min-age", args.subagent_min_age, "--own-title", args.own_title)
+        body, _, result = (out or "").rpartition("RESULT: ")
+        if not failed and not result:
+            failed = "whip.py printed no result there"
+        if failed:
+            print("%s: %s. Its threads wait for a later run." % (m["name"], failed))
+            print()
+        elif result.strip() != "nothing waiting":
+            print("# On %s" % m["name"])
+            print()
+            print("Everything below is on %s: pass `environmentId: %s` to the T3 tools, and `--on %s` when you record." % (
+                m["name"], m["environment"], shlex.quote(m["name"])))
+            print()
+            print(body.strip())
+            print()
+            results.append("on %s: %s" % (m["name"], result.strip()))
+    print("RESULT: %s" % ("; ".join(results) or "nothing waiting"))
 
 
 def cmd_record(args):
@@ -462,6 +525,21 @@ def cmd_record_report(args):
     print("RESULT: recorded %s" % args.verdict)
 
 
+def record_there(args):
+    """Record a verdict on the machine that has the thread, where its state and log are."""
+    machine = next((m for m in other_machines() if m["name"].lower() == args.on.lower()), None)
+    if machine is None:
+        print('RESULT: failed (no machine named %r under "also" in %s)' % (args.on, CONFIG))
+        return 1
+    words = [args.command]
+    for key, value in vars(args).items():
+        if key not in ("command", "on") and value is not None:
+            words.append("--%s=%s" % ({"cls": "class"}.get(key, key.replace("_", "-")), value))
+    out, failed = run_there(machine, *words)
+    print("RESULT: failed (%s: %s)" % (machine["name"], failed) if failed else out.strip() + " on " + machine["name"])
+    return 1 if failed else 0
+
+
 def whip_running(own_title):
     db = connect()
     return db.execute("""select count(*) from orchestration_v2_projection_threads th
@@ -489,7 +567,18 @@ def cmd_gate(args):
     try:
         found += ["the list"] if list_to_post() else []
     except exposures.Failed as e:
-        print("%s the list of exposures: %s" % (stamp, e))
+        if not args.count:
+            print("%s the list of exposures: %s" % (stamp, e))
+    if args.count:
+        print(len(found))
+        return 0
+    for m in other_machines():
+        out, failed = run_there(m, "gate", "--count", "--min-age", args.min_age, "--max-age", args.max_age,
+                                "--subagent-min-age", args.subagent_min_age, "--own-title", args.own_title)
+        if failed or not out.strip().isdigit():
+            print("%s %s: %s" % (stamp, m["name"], failed or "whip.py printed no count there"))
+        else:
+            found += [m["name"]] * int(out)
     if not found:
         print("%s nothing waiting" % stamp)
         return 0
@@ -571,6 +660,9 @@ def main(argv=None):
         c.add_argument("--own-title", default="Whip", help="the loop's own thread title, never judged")
         if name == "gate":
             c.add_argument("--config", default=CONFIG, help="holds webhook_url (default %s)" % CONFIG)
+            c.add_argument("--count", action="store_true", help="only print how many wait on this machine")
+        else:
+            c.add_argument("--local", action="store_true", help="leave out the other machines")
     i = sub.add_parser("install-gate")
     i.add_argument("--every", type=int, default=900, help="seconds between runs (default 900)")
     sub.add_parser("uninstall-gate")
@@ -591,7 +683,11 @@ def main(argv=None):
     p.add_argument("--verdict", choices=("new", "known", "none"), required=True)
     p.add_argument("--exposure", help="the id of the exposure it's about")
     p.add_argument("--why", required=True)
+    for c in (r, p):
+        c.add_argument("--on", metavar="NAME", help='the machine in "also" that has the thread')
     args = ap.parse_args(argv)
+    if getattr(args, "on", None):
+        return record_there(args)
     if args.command == "record-report":
         return cmd_record_report(args)
     if args.command == "candidates":

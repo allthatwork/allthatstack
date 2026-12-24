@@ -9,6 +9,8 @@ Agents often end a turn on a question whose answer is obviously yes, on a questi
 
 How it runs: a launchd job runs `whip.py gate` every 15 minutes, with no model. Only when a thread is waiting (and no whip run is already going) does it call the webhook of a T3 schedule titled "Whip", which starts this skill. Setup is in allthatstack's README, under "The whip".
 
+One whip can cover several machines. What waits on another one is listed last, under "On <machine>". Judge it by the same rules, pass the `environmentId` shown there to every T3 tool you use on it (`t3_thread_read`, `t3_thread_send`), and add `--on <machine>` to `whip.py record` and `record-report`. A machine that can't be reached is asleep or off: leave it for a later run, and don't wake it.
+
 ## Steps
 
 1. `python3 ~/.agents/skills/whip/scripts/whip.py candidates`. It lists threads started by the user or a schedule whose last turn finished at least 3 minutes ago, that nobody has answered, and that aren't settled, snoozed or waiting on their own subagents. Runs that stopped on a usage limit are listed too, marked as such. For each, it shows the last message to the agent, the agent's final message and its subagents that have stopped. Then, under "Subagents that stopped while their parent is idle", it lists subagents that need a look (see Subagents below). Where exposures are set up, "Reports of exposed credentials" lists messages from any thread, working ones and subagents included (see Exposed credentials below).
@@ -66,7 +68,7 @@ Never write a credential's value anywhere: not in a note, a nudge, a command or 
 For each thread under "Reports of exposed credentials", run `python3 $S/exposures.py list --all` once first, then decide:
 
 - **new**: a value really got out (into a transcript, a log, a file, a command's output, a page) and no exposure on the list covers it. Read around the message with `t3_thread_read` if it doesn't say which credential, how and where. Then:
-  1. `python3 $S/exposures.py save --what "<the credential, by name>" --on <date> --how "<the command or step>" --where "<which transcripts, logs or files>" --thread "<title> (<thread id>)" --machine <this machine> --project <project folder> --entity "<name>:<TYPE>"` (canonical entity names). One exposure per credential, or per set that is replaced together. Add `--needs-user "<what, and why>"` when replacing it restarts a live service or needs the user's sign-in.
+  1. `python3 $S/exposures.py save --what "<the credential, by name>" --on <date> --how "<the command or step>" --where "<which transcripts, logs or files>" --thread "<title> (<thread id>)" --machine <the machine the thread is on> --project <project folder> --entity "<name>:<TYPE>"` (canonical entity names). One exposure per credential, or per set that is replaced together. Add `--needs-user "<what, and why>"` when replacing it restarts a live service or needs the user's sign-in.
   2. Nudge the thread that exposed it, or its parent when it's a subagent, with the message below (class `exposed-credential`). Send it even when the thread is working, settled or at the nudge cap.
 - **known**: it's about an exposure on the list. Update that one with `save --id <id>` if the message says something new (blanked, replaced, another copy). No second nudge, unless the thread stopped without doing its part.
 - **none**: nobody exposed anything (a design discussion, a scan that found nothing, a credential stored in plain text where it belongs), or the credential is already worthless, such as a throwaway account that is deleted.
