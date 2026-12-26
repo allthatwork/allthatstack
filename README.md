@@ -180,7 +180,7 @@ The whip's state and log stay on the machine the threads are on. To have one mac
 
 An agent that prints a password or a key tells you once, often halfway through a run or in a subagent, and then it's forgotten. With [Hindsight](https://github.com/hindsightai/hindsight) as a shared memory, the whip keeps track. The gate also looks at new agent messages in every thread for a report like that, and a whip run then:
 
-- adds it to one list for all projects and machines ([`exposures.py`](skills/whip/scripts/exposures.py)): which credential, a link to the thread that printed it, how it got out, where the copies are, and whether they are blanked and the credential replaced. Never the value; a note that seems to hold one is refused.
+- adds it to one list for all projects and machines ([`exposures.py`](skills/whip/scripts/exposures.py)): which credential, a link to the thread and the name of the model that printed it, how it got out, where the copies are, and whether they are blanked and the credential replaced. Never the value; a note that seems to hold one is refused.
 - tells the thread to overwrite the copies in transcripts and logs with [`blank.py`](skills/whip/scripts/blank.py), which prints file names and counts only, and to replace a test credential right away.
 - sends the open list to one T3 thread whenever it changes, with what needs you first. Answer there to have them replaced.
 

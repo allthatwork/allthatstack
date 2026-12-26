@@ -5,12 +5,13 @@
         The open exposures, the ones that need the user first. --all: the closed ones too.
         Ends with the columns to answer the user with, then RESULT: N open, and whether the list
         changed since it was last posted.
-    exposures.py save --what TEXT --thread LINK [--on DATE] [--how TEXT] [--where TEXT] [--blanked TEXT]
-                      [--replaced TEXT] [--needs-user TEXT] [--machine NAME] [--project NAME] [--agent NAME]
-                      [--entity NAME:TYPE ...] [--close]
+    exposures.py save --what TEXT --thread LINK --model NAME [--on DATE] [--how TEXT] [--where TEXT]
+                      [--blanked TEXT] [--replaced TEXT] [--needs-user TEXT] [--machine NAME]
+                      [--project NAME] [--agent NAME] [--entity NAME:TYPE ...] [--close]
         Add an exposure. With --id ID in place of --what, change one: what isn't given stays.
         LINK is the "link" t3_thread_read gives for the thread that printed it, so the user can open
-        it. --needs-user "" clears it. --close needs --replaced to say "yes, ..." or "not needed, ...".
+        it. NAME is the model that printed it, such as "Opus 5.6". --needs-user "" clears that
+        field. --close needs --replaced to say "yes, ..." or "not needed, ...".
     exposures.py posted
         Note that the list was posted to the user's thread as it is now.
 
@@ -45,7 +46,7 @@ TAG = "exposure"
 PAGE = 500
 # (the option, the note's label), in the order they are written.
 FIELDS = (("what", "Exposed credential"), ("on", "Exposed on"), ("how", "How"), ("where", "Where"), ("thread", "Thread"),
-          ("blanked", "Blanked"), ("replaced", "Replaced"), ("needs_user", "Needs the user"))
+          ("model", "Model"), ("blanked", "Blanked"), ("replaced", "Replaced"), ("needs_user", "Needs the user"))
 LABELS = {label: key for key, label in FIELDS}
 HEADER = re.compile(r"^\[machine: (?P<machine>[^|\]]+?) \| agent: (?P<agent>[^|\]]+?) \| project: (?P<project>[^|\]]+?) \|")
 TYPES = ("PERSON", "ORG", "HOST", "DEVICE", "SERVICE", "SOFTWARE", "MODEL", "PROJECT", "CONCEPT")
@@ -55,7 +56,8 @@ KNOWN_SHAPE = re.compile(r"\b(sk-[\w-]{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}
 HARMLESS = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\bthread:\S+|\S*%3A\S+|(?<!\S)[~/]\S*|https?://\S+", re.IGNORECASE)
 THREAD_LINK = re.compile(r"\[.+\]\(t3-thread://\S+\)|no T3 thread, .{4,}")
 ANSWER = ("Answer the user with a table, these columns: What was exposed | When | Where (the thread's link, exactly as it is above) | "
-          "What you have to do. Call each thing what it is: a token, a key, a password.")
+          "Model (the one that printed it) | What you have to do. Call each thing what it is: a token, a key, a password.")
+MODEL = re.compile(r"[A-Z][\w.-]*[ -].*\d.*|unknown, .{4,}")
 MIXED = re.compile(r"[A-Za-z0-9_+/=-]{16,}")
 
 
@@ -203,6 +205,9 @@ def cmd_save(cfg, args):
     if (not args.id or "thread" in given) and not THREAD_LINK.fullmatch(given.get("thread") or ""):
         raise Failed("--thread is the link t3_thread_read gives for the thread that printed it, as it is: [title](t3-thread://...), "
                      "or \"no T3 thread, <where it ran>\"")
+    if (not args.id or "model" in given) and not MODEL.fullmatch(given.get("model") or ""):
+        raise Failed("--model is the model that printed it, by its plain name and version, such as \"Opus 5.6\" or \"GPT-6.3 Astra\", "
+                     "or \"unknown, <why>\"")
     if args.id:
         x = next((n for n in everything(cfg) if n["id"] == args.id), None)
         if x is None:
@@ -272,6 +277,7 @@ def main(argv=None):
     s.add_argument("--how", help="the command or step that printed it")
     s.add_argument("--where", help="every place that holds a copy")
     s.add_argument("--thread", help="the thread that exposed it (the subagent's own, if it was one): its link from t3_thread_read")
+    s.add_argument("--model", help='the model that ran the command that printed it, such as "Opus 5.6"')
     s.add_argument("--blanked", help='"no", or "yes, ..." with what was blanked and what still has a copy')
     s.add_argument("--replaced", help='"no", or "yes, ..." with when and how it was checked')
     s.add_argument("--needs-user", help="what only the user can do, and why")

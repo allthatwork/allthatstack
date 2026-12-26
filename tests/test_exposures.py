@@ -74,6 +74,8 @@ class ExposuresTest(unittest.TestCase):
     def save(self, *args, code=0):
         if "--thread" not in args:
             args += ("--thread", LINK)
+        if "--model" not in args:
+            args += ("--model", "Opus 5.6")
         return self.run_it("save", "--machine", "mini", "--project", "demo", "--agent", "claude-code", *args, code=code)
 
     def test_adds_changes_and_closes_one_note(self):
@@ -131,6 +133,17 @@ class ExposuresTest(unittest.TestCase):
         self.assertIn("- thread: " + LINK, out)
         self.assertIn("What was exposed | When | Where", out)
         self.save("--what", "Another key", "--thread", "no T3 thread, a claude session in Terminal")
+
+    def test_a_new_one_needs_the_model_that_printed_it(self):
+        for model in ("", "unknown", "claude", "Opus"):
+            self.assertIn("--model is the model", self.save("--what", "A key", "--model", model, code=1))
+        self.assertEqual(self.notes, {})
+        for n, model in enumerate(("Opus 5.6", "GPT-6.3 Astra", "Qwen4-35B-A3B", "Fable 5.2, then Opus 5.6", "unknown, the run is gone")):
+            self.save("--what", "Key %d" % n, "--model", model)
+        out = self.run_it("list")
+        self.assertIn("- model: GPT-6.3 Astra", out)
+        self.assertIn("| Model (the one that printed it) |", out)
+        self.assertIn("--model is the model", self.run_it("save", "--id", next(iter(self.notes)), "--model", "Opus", code=1))
 
     def test_an_older_note_without_a_link_can_still_change(self):
         self.save("--what", "A key")
