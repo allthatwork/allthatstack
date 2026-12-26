@@ -3,12 +3,14 @@
 
     exposures.py list [--all]
         The open exposures, the ones that need the user first. --all: the closed ones too.
-        Ends with RESULT: N open, and whether the list changed since it was last posted.
-    exposures.py save --what TEXT [--on DATE] [--how TEXT] [--where TEXT] [--thread TEXT]
-                      [--blanked TEXT] [--replaced TEXT] [--needs-user TEXT] [--machine NAME]
-                      [--project NAME] [--agent NAME] [--entity NAME:TYPE ...] [--close]
+        Ends with the columns to answer the user with, then RESULT: N open, and whether the list
+        changed since it was last posted.
+    exposures.py save --what TEXT --thread LINK [--on DATE] [--how TEXT] [--where TEXT] [--blanked TEXT]
+                      [--replaced TEXT] [--needs-user TEXT] [--machine NAME] [--project NAME] [--agent NAME]
+                      [--entity NAME:TYPE ...] [--close]
         Add an exposure. With --id ID in place of --what, change one: what isn't given stays.
-        --needs-user "" clears it. --close needs --replaced to say "yes, ..." or "not needed, ...".
+        LINK is the "link" t3_thread_read gives for the thread that printed it, so the user can open
+        it. --needs-user "" clears it. --close needs --replaced to say "yes, ..." or "not needed, ...".
     exposures.py posted
         Note that the list was posted to the user's thread as it is now.
 
@@ -51,6 +53,9 @@ TYPES = ("PERSON", "ORG", "HOST", "DEVICE", "SERVICE", "SOFTWARE", "MODEL", "PRO
 KNOWN_SHAPE = re.compile(r"\b(sk-[\w-]{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AIza[\w-]{20,}|AKIA[A-Z0-9]{12,}|xox[abprs]-[\w-]{10,}"
                          r"|eyJ[\w-]{10,}\.[\w-]{6,}|glpat-[\w-]{15,})|-----BEGIN [A-Z ]*PRIVATE KEY|://[^/\s:@]*:[^@\s]+@")
 HARMLESS = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\bthread:\S+|\S*%3A\S+|(?<!\S)[~/]\S*|https?://\S+", re.IGNORECASE)
+THREAD_LINK = re.compile(r"\[.+\]\(t3-thread://\S+\)|no T3 thread, .{4,}")
+ANSWER = ("Answer the user with a table, these columns: What was exposed | When | Where (the thread's link, exactly as it is above) | "
+          "What you have to do. Call each thing what it is: a token, a key, a password.")
 MIXED = re.compile(r"[A-Za-z0-9_+/=-]{16,}")
 
 
@@ -173,7 +178,7 @@ def show(x):
     if x.get("needs_user"):
         print("- **needs the user:** %s" % x["needs_user"])
     for key, label in FIELDS[1:-1]:
-        print("- %s: %s" % (label.lower(), x.get(key) or "not recorded"))
+        print("- %s: %s" % ({"where": "copies in"}.get(key, label.lower()), x.get(key) or "not recorded"))
     print("- project: %s, on %s" % (x["project"], x["machine"]))
     print()
 
@@ -186,6 +191,8 @@ def cmd_list(cfg, args):
         for x in everything(cfg):
             if not x["open"]:
                 show(x)
+    if items:
+        print(ANSWER)
     print("RESULT: %d open, %d need the user, %s" % (len(items), len([x for x in items if x.get("needs_user")]),
                                                     "changed since it was last posted" if changed(items) else "no change since it was last posted"))
     return 0
@@ -193,6 +200,9 @@ def cmd_list(cfg, args):
 
 def cmd_save(cfg, args):
     given = {key: getattr(args, key) for key, _ in FIELDS if getattr(args, key) is not None}
+    if (not args.id or "thread" in given) and not THREAD_LINK.fullmatch(given.get("thread") or ""):
+        raise Failed("--thread is the link t3_thread_read gives for the thread that printed it, as it is: [title](t3-thread://...), "
+                     "or \"no T3 thread, <where it ran>\"")
     if args.id:
         x = next((n for n in everything(cfg) if n["id"] == args.id), None)
         if x is None:
@@ -261,7 +271,7 @@ def main(argv=None):
     s.add_argument("--on", help="the day it was exposed, YYYY-MM-DD (default: today)")
     s.add_argument("--how", help="the command or step that printed it")
     s.add_argument("--where", help="every place that holds a copy")
-    s.add_argument("--thread", help="the thread that exposed it: title and id")
+    s.add_argument("--thread", help="the thread that exposed it (the subagent's own, if it was one): its link from t3_thread_read")
     s.add_argument("--blanked", help='"no", or "yes, ..." with what was blanked and what still has a copy')
     s.add_argument("--replaced", help='"no", or "yes, ..." with when and how it was checked')
     s.add_argument("--needs-user", help="what only the user can do, and why")

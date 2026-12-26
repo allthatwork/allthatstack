@@ -56,6 +56,9 @@ def fake_hindsight(test, home, thread="list-thread"):
     return handler.notes
 
 
+LINK = "[Ops](t3-thread://v2/70362b97-0302-4936-8750-63266ed3d42b/3f2b8c1e-5d6a-4b7c-8e9f-0a1b2c3d4e5f)"
+
+
 class ExposuresTest(unittest.TestCase):
     def setUp(self):
         self.home = os.path.realpath(tempfile.mkdtemp(prefix="exposures-test-"))
@@ -69,11 +72,13 @@ class ExposuresTest(unittest.TestCase):
         return r.stdout
 
     def save(self, *args, code=0):
+        if "--thread" not in args:
+            args += ("--thread", LINK)
         return self.run_it("save", "--machine", "mini", "--project", "demo", "--agent", "claude-code", *args, code=code)
 
     def test_adds_changes_and_closes_one_note(self):
         self.save("--what", "Gateway master key", "--on", "2026-12-21", "--how", "a process listing", "--where", "the session transcript",
-                  "--thread", "Ops (3f2b8c1e-5d6a-4b7c-8e9f-0a1b2c3d4e5f)", "--needs-user", "OK the restart", "--entity", "LiteLLM:SERVICE")
+                  "--thread", LINK, "--needs-user", "OK the restart", "--entity", "LiteLLM:SERVICE")
         (doc, note), = self.notes.items()
         self.assertEqual(doc, "exposed-credential-gateway-master-key-2026-12-21")
         self.assertRegex(note["text"], r"^\[machine: mini \| agent: claude-code \| project: demo \| \d{4}-\d\d-\d\d\]\n")
@@ -112,8 +117,27 @@ class ExposuresTest(unittest.TestCase):
     def test_accepts_paths_thread_ids_and_names(self):
         self.save("--what", "CLAUDE_CODE_OAUTH_TOKEN and ATW_SANDBOX_ENCRYPTION_SECRET", "--where",
                   "~/.claude/projects/-Users-me-app/0051648f-3ffe-4595-9ef0-2b12c04bfef2.jsonl and T3 Code's database",
-                  "--thread", "Build #226 (thread:delegated-task:command%3Amcp%3A7b4dd55b-edff%3Adelegate-task%3Ab226-1)")
+                  "--thread", "[Build #226: a fix](t3-thread://v2/70362b97-0302-4936-8750-63266ed3d42b/thread:delegated-task:command%3Amcp%3A7b4dd55b-edff%3Adelegate-task%3Ab226-1)")
         self.assertEqual(len(self.notes), 1)
+
+    def test_a_new_one_needs_the_link_to_its_thread(self):
+        for thread in ("", "Ops (3f2b8c1e-5d6a-4b7c-8e9f-0a1b2c3d4e5f)", "no T3 thread"):
+            self.assertIn("--thread is the link", self.save("--what", "A key", "--thread", thread, code=1))
+        self.assertEqual(self.notes, {})
+        self.save("--what", "A key")
+        doc = next(iter(self.notes))
+        self.assertIn("--thread is the link", self.run_it("save", "--id", doc, "--thread", "Ops", code=1))
+        out = self.run_it("list")
+        self.assertIn("- thread: " + LINK, out)
+        self.assertIn("What was exposed | When | Where", out)
+        self.save("--what", "Another key", "--thread", "no T3 thread, a claude session in Terminal")
+
+    def test_an_older_note_without_a_link_can_still_change(self):
+        self.save("--what", "A key")
+        doc = next(iter(self.notes))
+        self.notes[doc]["text"] = self.notes[doc]["text"].replace("Thread: " + LINK, "Thread: Ops")
+        self.run_it("save", "--id", doc, "--blanked", "yes, 1 file")
+        self.assertIn("Thread: Ops", self.notes[doc]["text"])
 
     def test_the_same_exposure_is_not_added_twice(self):
         self.save("--what", "Gateway master key", "--on", "2026-12-21")
