@@ -56,7 +56,7 @@ def fake_hindsight(test, home, thread="list-thread"):
     return handler.notes
 
 
-LINK = "[Ops](t3-thread://v2/70362b97-0302-4936-8750-63266ed3d42b/3f2b8c1e-5d6a-4b7c-8e9f-0a1b2c3d4e5f)"
+LINK = "[Ops](t3-thread://v2/1a2b3c4d-0000-4000-8000-000000000001/3f2b8c1e-5d6a-4b7c-8e9f-0a1b2c3d4e5f)"
 
 
 class ExposuresTest(unittest.TestCase):
@@ -119,7 +119,7 @@ class ExposuresTest(unittest.TestCase):
     def test_accepts_paths_thread_ids_and_names(self):
         self.save("--what", "CLAUDE_CODE_OAUTH_TOKEN and ATW_SANDBOX_ENCRYPTION_SECRET", "--where",
                   "~/.claude/projects/-Users-me-app/0051648f-3ffe-4595-9ef0-2b12c04bfef2.jsonl and T3 Code's database",
-                  "--thread", "[Build #226: a fix](t3-thread://v2/70362b97-0302-4936-8750-63266ed3d42b/thread:delegated-task:command%3Amcp%3A7b4dd55b-edff%3Adelegate-task%3Ab226-1)")
+                  "--thread", "[Build #226: a fix](t3-thread://v2/1a2b3c4d-0000-4000-8000-000000000001/thread:delegated-task:command%3Amcp%3A7b4dd55b-edff%3Adelegate-task%3Ab226-1)")
         self.assertEqual(len(self.notes), 1)
 
     def test_a_new_one_needs_the_link_to_its_thread(self):
