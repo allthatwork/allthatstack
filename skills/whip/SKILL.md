@@ -27,6 +27,7 @@ One whip can cover several machines. What waits on another one is listed last, u
 - says something checkable wasn't checked: "I haven't looked into what it is", "not investigated yet", "I haven't confirmed that".
 - hands the user a step the agent can do itself: a command to run, "tell me when it's unlocked", "you can test it now", when the agent has the access (shell, browser, vault, API key).
 - stops partway through agreed work, or ends on "next I'll…", especially after the user said they're away or asleep, or said "get it all done".
+- is cut off right before a step it announced: "saving it:", "Let me run the update again", or a tool call written out as text. The step never ran, so nudge it to run it now (class `stopped-partway`).
 - waits on something that has already happened or can be checked now ("when that run finishes", and it has; "the agent wakes when its jobs finish", and the subagent list shows it stopped).
 - lists open items it could just do: "Still open:", "One open item:", "Left to do".
 - stopped on a usage limit ("You've hit your 5-hour limit · resets 11:30pm") and the reset time has passed: nudge `[whip] The usage limit has reset. Continue where you left off.` (class `hit-limit`). If it hasn't reset yet, record `--verdict wait --class hit-limit --retry-after <the reset time in UTC, ISO>`, and the thread comes back after that.
